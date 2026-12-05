@@ -180,6 +180,12 @@ public final class MemoryLog {
         });
     }
 
+    /** Routine cleanup is pressure-triggered, not an unconditional GC per song/pause. */
+    public static void requestCollectionIfNeeded(Context context) {
+        if (isTight() || Debug.getNativeHeapAllocatedSize() > NATIVE_LIMIT_BYTES)
+            cleanUpNow(context);
+    }
+
     /** For when Android says memory is short. */
     public static void cleanUpNow(Context context) {
         cleanUp(context.getApplicationContext(), new SimpleDateFormat("MM-dd HH:mm", Locale.US));

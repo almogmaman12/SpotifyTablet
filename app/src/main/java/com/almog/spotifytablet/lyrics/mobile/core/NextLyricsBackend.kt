@@ -60,7 +60,7 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
         android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8)
     }
     private val preferences = context.getSharedPreferences("lyrics_sources", Context.MODE_PRIVATE)
-    private val client = OkHttpClient.Builder()
+    private val client = com.almog.spotifytablet.NetworkClient.getInstance().newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .build()

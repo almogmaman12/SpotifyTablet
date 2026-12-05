@@ -150,6 +150,8 @@ fun LyricsView(
     val animator = remember(shownId) { LyricsAnimator(coroutineScope, config) }
     LaunchedEffect(config) { animator.config = config }
     val isStatic = lyricsType == LyricsType.Static
+    val staticUpdated by rememberUpdatedState(isStatic)
+    val explicitPlaybackEvents by rememberUpdatedState(playbackRevision != null)
 
     // Keep the latest time provider without recomposing on every position tick: the frame loop
     // invokes it off-composition (inside withFrameNanos), so the changing clock never re-runs this
@@ -192,7 +194,7 @@ fun LyricsView(
         val centerYUpdated by rememberUpdatedState(centerY)
         val alignTopUpdated by rememberUpdatedState(alignTop)
         val canvasHeightUpdated by rememberUpdatedState(canvasHeight)
-        LaunchedEffect(centerY, alignTop) { wake.trySend(Unit) }
+        LaunchedEffect(centerY, alignTop, canvasHeight, canvasWidth) { wake.trySend(Unit) }
         val footerMetrics = remember(canvasWidth, density.density, fontSizeScale, lyricsType) {
             LyricsLayoutMetrics(canvasWidth, density.density, lyricsType, fontSizeScale)
         }
@@ -212,6 +214,7 @@ fun LyricsView(
         }
         val footerHeight = footerLayouts.sumOf { (it.marginTop + it.height).toDouble() }.toFloat()
         val footerHeightUpdated by rememberUpdatedState(footerHeight)
+        LaunchedEffect(footerHeight, wake) { wake.trySend(Unit) }
         val avatars = rememberFooterAvatars(footerLines)
         if (viewState != null) {
             SideEffect { viewState.shownFooter = footer }
@@ -277,7 +280,7 @@ fun LyricsView(
             // only freed when a GC runs, and the small Java heap rarely makes one run: it piled up past 190 MB until
             // Android ended the app. Collecting here, off the main thread, keeps it to about a song's worth.
             delay(2000)
-            withContext(Dispatchers.Default) { System.gc() }
+            com.almog.spotifytablet.MemoryLog.requestCollectionIfNeeded(context)
         }
 
         if (lineLayouts.isEmpty()) return@BoxWithConstraints
@@ -298,7 +301,17 @@ fun LyricsView(
             var lastLayouts: List<LineLayout>? = null
             while (true) {
                 if (stillFrames >= REST_AFTER_STILL_FRAMES) {
-                    withTimeoutOrNull(REST_POLL_MS) { wake.receive() }
+                    // Explicit playback revisions wake the loop on seeks and play/pause. Keep
+                    // the timed fallback for legacy callers, custom frame hooks and manual
+                    // scroll cooldowns, which still need the passage of time.
+                    if (com.almog.spotifytablet.PerformancePolicy.canSleep(
+                            explicitPlaybackEvents, onFrameTickUpdated != null,
+                            scrollManager.hideLineBlur, scrollManager.isUserScrolling)) {
+                        wake.receive()
+                        stillFrames = 0
+                    } else {
+                        withTimeoutOrNull(REST_POLL_MS) { wake.receive() }
+                    }
                 }
                 withFrameNanos { frameTimeNanos ->
                     // Cap at ~70 fps: on 90/120 Hz tablets every extra frame is a full animator +
@@ -468,7 +481,7 @@ fun LyricsView(
                             if (trailNow != now) trailNow = now
                         } else if (trailNow != 0L) trailNow = 0L
                     }
-                    val still = !isPlayingUpdated && !scrollManager.isUserScrolling &&
+                    val still = (!isPlayingUpdated || staticUpdated) && !scrollManager.isUserScrolling &&
                         animStates == previousStates && dynamicYOffsets === previousOffsets &&
                         scrollManager.animScrollY == previousScroll && trailNow == 0L
                     stillFrames = if (still) stillFrames + 1 else 0
@@ -511,8 +524,8 @@ fun LyricsView(
                     // Interaction: Dragging.
                     detectDragGestures(
                         onDragStart = { scrollManager.onDragStart(); wake.trySend(Unit) },
-                        onDragEnd = { scrollManager.onDragEnd() },
-                        onDragCancel = { scrollManager.onDragEnd() },
+                        onDragEnd = { scrollManager.onDragEnd(); wake.trySend(Unit) },
+                        onDragCancel = { scrollManager.onDragEnd(); wake.trySend(Unit) },
                         onDrag = { change, dragAmount ->
                             change.consume()
                             scrollManager.onDrag(dragAmount.y, contentHeightForDrag[0])

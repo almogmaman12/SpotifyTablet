@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.withPermit
 
 enum class ProviderAttemptOutcome {
     HIT,
@@ -80,6 +81,8 @@ class RemoteLyricsSource @Inject constructor(
     private val diagnostics: LyricsDiagnostics = LyricsDiagnostics(),
 ) {
     private val providers = providers.toList()
+    // Bound concurrent provider work across simultaneous lookups without changing provider ranking.
+    private val providerSlots = kotlinx.coroutines.sync.Semaphore(8)
 
     /**
      * [known] holds results from earlier lookups of the same request and receives new ones, so a
@@ -120,7 +123,7 @@ class RemoteLyricsSource @Inject constructor(
             jobs[id] = launch {
                 // Carried as a Result so a provider's own CancellationException reaches the caller.
                 val result = try {
-                    Result.success(fetch(provider, request))
+                    Result.success(providerSlots.withPermit { fetch(provider, request) })
                 } catch (cancelled: CancellationException) {
                     Result.failure(cancelled)
                 }

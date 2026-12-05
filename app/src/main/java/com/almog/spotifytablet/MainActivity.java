@@ -1353,7 +1353,8 @@ private void fetchJellyfinVolume() {
 
     /** How many songs ahead in the queue get their lyrics fetched early. */
     private int prefetchAhead() {
-        return getSharedPreferences(Constants.PREF_NAME, MODE_PRIVATE).getInt("lyrics_prefetch_ahead", 3);
+        int requested = getSharedPreferences(Constants.PREF_NAME, MODE_PRIVATE).getInt("lyrics_prefetch_ahead", 3);
+        return PerformancePolicy.prefetchDepth(requested, MemoryLog.isTight(), PowerSettings.coolDownLevel());
     }
     /** Queue songs whose lyrics were already requested, so each is fetched once. */
     private final java.util.LinkedHashSet<String> prefetchedTrackIds = new java.util.LinkedHashSet<>();
@@ -2150,7 +2151,7 @@ private void fetchJellyfinVolume() {
 
     /** Frees memory that is only released when a GC runs (see LyricsView); off the main thread. */
     private void collectGarbageSoon() {
-        new Thread(System::gc, "memory-cleanup").start();
+        MemoryLog.requestCollectionIfNeeded(this);
     }
 
     private final Runnable memoryCleanup = new Runnable() {

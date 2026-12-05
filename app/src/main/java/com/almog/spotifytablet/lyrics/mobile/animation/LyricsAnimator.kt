@@ -210,6 +210,7 @@ class LyricsAnimator(
      * springs are dropped then. Otherwise an upcoming line kept its old letter states and drew
      * only the first letter or two of a held word until the line became active.
      */
+    private val timelineStates = TimelineStateCache()
     private var staticFor: List<Line>? = null
     private var staticStates: List<LineAnimState> = emptyList()
     private var cachedFor: List<Line>? = null
@@ -220,6 +221,7 @@ class LyricsAnimator(
     private var blurAmounts = FloatArray(0)
 
     fun reset() {
+        timelineStates.clear()
         staticFor = null
         staticStates = emptyList()
         wordSpringsMap.clear()
@@ -285,7 +287,7 @@ class LyricsAnimator(
 
         if (blurAmounts.size != lines.size) blurAmounts = FloatArray(lines.size)
 
-        val states = lines.map { elementState(processedPosition, it.startMs, it.endMs) }
+        val states = timelineStates.states(lines, processedPosition)
         if (config.isAppleMusic) return animateAppleMusic(lines, states, processedPosition, deltaTime, suppressBlur, lyricsType, romanizationLines)
         // Minimal's `.LyricsContent:not(.HideLineBlur)` rules drop out while the user scrolls.
         val minimalLook = config.isMinimal && !suppressBlur
