@@ -209,13 +209,19 @@ public final class MemoryLog {
         }
         long now = android.os.SystemClock.elapsedRealtime();
         long cpu = android.os.Process.getElapsedCpuTime();
-        String cpuPercent = previousCpuWallMs > 0 && now > previousCpuWallMs
-                ? String.format(Locale.US, "%.1f%%", 100.0 * (cpu - previousCpuMs) / (now - previousCpuWallMs))
-                : "warming up";
+        long cpuPermille = previousCpuWallMs > 0 && now > previousCpuWallMs
+                ? Math.round(1000.0 * (cpu - previousCpuMs) / (now - previousCpuWallMs)) : -1;
+        String cpuPercent = cpuPermille >= 0 ? String.format(Locale.US, "%.1f%%", cpuPermille / 10.0) : "warming up";
         previousCpuMs = cpu;
         previousCpuWallMs = now;
+        int threads = threadCount(), fds = fdCount();
+        try {
+            long graphics = gfx == null ? -1 : Long.parseLong(gfx);
+            PerformanceProfiler.sample(app, mi.getTotalPss(), (rt.totalMemory() - rt.freeMemory()) >> 10,
+                    Debug.getNativeHeapAllocatedSize() >> 10, graphics, cpuPermille, threads, fds);
+        } catch (RuntimeException ignored) { /* Diagnostics must not affect playback. */ }
         return fmt.format(new Date()) + "  cpu " + cpuPercent + "  java " + javaUsed + " MB  native " + nativeHeap + " MB  graphics "
-                + kb(gfx) + " MB  code " + kb(code) + " MB  total " + (mi.getTotalPss() >> 10) + " MB  tablet free " + avail + " MB  threads " + threadCount() + "  fds " + fdCount();
+                + kb(gfx) + " MB  code " + kb(code) + " MB  total " + (mi.getTotalPss() >> 10) + " MB  tablet free " + avail + " MB  threads " + threads + "  fds " + fds;
     }
 
     public static int threadCount() {

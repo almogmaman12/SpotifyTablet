@@ -118,6 +118,12 @@ public class HealthActivity extends AppCompatActivity {
         row("Uptime", duration(up), MUTED, "Time since the app last started.");
         addExitRows();
 
+        // ---- Performance (already aggregated off the UI thread) ----
+        header("Performance · last 24 hours");
+        row("Recorded performance", "Local", MUTED, PerformanceProfiler.report());
+        String growth = PerformanceProfiler.growthHint();
+        row("Memory growth", growth.startsWith("Investigate:") ? "Investigate" : "Monitor",
+                growth.startsWith("Investigate:") ? WARN : MUTED, growth);
         // ---- Browser extension ----
         header("Browser extension");
         if (!BrowserMedia.isEnabled(app)) {

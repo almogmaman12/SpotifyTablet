@@ -96,6 +96,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean efficientBlur = true;
     private volatile int blurGeneration = 0;
     private final ArtworkWorker artworkWorker = new ArtworkWorker();
+    private final WindowFrameProfiler frameProfiler = new WindowFrameProfiler();
+    private float displayedBackgroundLuma;
     private final OwnedBitmapRequest blurRequest = new OwnedBitmapRequest();
     private final OwnedBitmapRequest paletteRequest = new OwnedBitmapRequest();
     private final java.util.concurrent.ExecutorService activityIo =
@@ -1024,6 +1026,7 @@ private void fetchJellyfinVolume() {
     @Override
     protected void onStart() {
         super.onStart();
+        frameProfiler.start(getWindow(), getWindowManager().getDefaultDisplay().getRefreshRate());
         if (isPlaying) {
             handler.removeCallbacks(progressUpdater);
             handler.post(progressUpdater);
@@ -1040,6 +1043,7 @@ private void fetchJellyfinVolume() {
 
     @Override
     protected void onStop() {
+        frameProfiler.stop();
         super.onStop();
         handler.removeCallbacks(progressUpdater);
         // Screen off / app hidden: nobody sees the result, so stop polling the servers.
@@ -1053,6 +1057,7 @@ private void fetchJellyfinVolume() {
 
     @Override
     protected void onDestroy() {
+        frameProfiler.stop();
         super.onDestroy();
         MemoryLog.setRestartHook(null);
         com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setNoLyricsListener(null);
@@ -3686,6 +3691,7 @@ private void fetchJellyfinVolume() {
             // A fade is still running: continue from the picture it was fading to.
             old = ((android.graphics.drawable.TransitionDrawable) old).getDrawable(1);
         }
+        displayedBackgroundLuma = luma;
         applyReadability(luma);
         if (!bgCrossfade || old == null || !hasWindowFocus()) {
             backgroundBlur.setImageBitmap(blurred);
@@ -3720,7 +3726,8 @@ private void fetchJellyfinVolume() {
     /** The glow behind the blurred cover swells during the chorus and settles back for the verses. */
     private void updateChorusGlow() {
         if (accentGlow == null || glowColor == 0) return;
-        accentGlow.setVisibility(glowOn && !(clockOverlay != null && clockOverlay.getVisibility() == View.VISIBLE) ? View.VISIBLE : View.GONE);
+        int visibility = glowOn && !(clockOverlay != null && clockOverlay.getVisibility() == View.VISIBLE) ? View.VISIBLE : View.GONE;
+        if (accentGlow.getVisibility() != visibility) accentGlow.setVisibility(visibility);
         boolean chorus = com.almog.spotifytablet.lyrics.mobile.canvas.LyricsTheme.chorusNow
                 && com.almog.spotifytablet.lyrics.mobile.canvas.LyricsTheme.INSTANCE.getChorusMode() && isPlaying;
         float gs = glowStrengthPct / 100f;
@@ -3852,7 +3859,7 @@ private void fetchJellyfinVolume() {
         journeyOn = prefs.getBoolean(SettingsActivity.PREF_COLOR_JOURNEY, true);
         bgCrossfade = prefs.getBoolean(SettingsActivity.PREF_BG_CROSSFADE, true);
         readabilityOn = prefs.getBoolean(SettingsActivity.PREF_READABILITY, true);
-        applyReadability(BackgroundBlur.lastLuma);
+        applyReadability(displayedBackgroundLuma);
         titleAccentOn = prefs.getBoolean(SettingsActivity.PREF_TITLE_ACCENT, true);
         boolean trailOn = prefs.getBoolean(SettingsActivity.PREF_PROGRESS_TRAIL, true);
         GlowProgressBar.trail = trailOn;
