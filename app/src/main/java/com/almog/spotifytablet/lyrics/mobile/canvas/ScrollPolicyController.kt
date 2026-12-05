@@ -15,11 +15,13 @@ internal class ScrollPolicyController {
     private var initialized = false
     private var lastTimeMs = 0L
     private var lastTargetIndex: Int? = null
+    private val targets = ScrollTargetCache()
 
     fun reset() {
         initialized = false
         lastTimeMs = 0L
         lastTargetIndex = null
+        targets.clear()
     }
 
     /**
@@ -33,7 +35,7 @@ internal class ScrollPolicyController {
         val scrollTimeMs = timeMs + leadMs.coerceAtLeast(0L)
         // Between lines the view stays on the last target; only a jump into
         // a gap needs somewhere to land.
-        val target = selectTargetIndex(lines, scrollTimeMs)
+        val target = targets.target(lines, scrollTimeMs)
             ?: if (jumped) lastStartedIndex(lines, scrollTimeMs) else lastTargetIndex
         val motion = when {
             target == null -> ScrollMotion.NONE
@@ -112,5 +114,44 @@ internal class ScrollPolicyController {
 
         fun anchorY(viewportHeightPx: Float, focusFraction: Float): Float =
             viewportHeightPx * focusFraction.coerceIn(0f, 1f)
+    }
+}
+
+
+/** Scroll selection changes only at inclusive start/end and interlude-close boundaries. */
+internal class ScrollTargetCache {
+    private var document: List<Line>? = null
+    private var boundaries = LongArray(0)
+    private var lastBucket = -1
+    private var lastTarget: Int? = null
+
+    fun clear() { document = null; boundaries = LongArray(0); lastBucket = -1; lastTarget = null }
+
+    fun target(lines: List<Line>, timeMs: Long): Int? {
+        if (document !== lines) {
+            document = lines
+            boundaries = buildList {
+                for (line in lines) {
+                    add(line.startMs)
+                    if (line.endMs != Long.MAX_VALUE) add(line.endMs + 1)
+                    if (line.role == LineRole.INTERLUDE) {
+                        val close = line.endMs - LyricsAnimator.PRE_HIDDEN_DOT_LINE_MS
+                        if (close != Long.MAX_VALUE) add(close + 1)
+                    }
+                }
+            }.distinct().sorted().toLongArray()
+            lastBucket = -1
+        }
+        var lo = 0
+        var hi = boundaries.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (boundaries[mid] <= timeMs) lo = mid + 1 else hi = mid
+        }
+        if (lastBucket != lo) {
+            lastTarget = ScrollPolicyController.selectTargetIndex(lines, timeMs)
+            lastBucket = lo
+        }
+        return lastTarget
     }
 }
