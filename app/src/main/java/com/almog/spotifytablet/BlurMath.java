@@ -12,8 +12,14 @@ public final class BlurMath {
     /** Blurs [argb] (w*h pixels) in place with a Gaussian of standard deviation [sigma] (pixels). */
     public static void gaussian(int[] argb, int w, int h, float sigma) {
         if (sigma < 0.5f || w < 1 || h < 1) return;
+        gaussian(argb, w, h, sigma, new int[argb.length]);
+    }
+
+    /** Reuse a caller-owned scratch array; the mathematical operations are unchanged. */
+    static void gaussian(int[] argb, int w, int h, float sigma, int[] tmp) {
+        if (sigma < 0.5f || w < 1 || h < 1) return;
+        if (tmp == argb || tmp.length < w * h) throw new IllegalArgumentException("Invalid blur scratch");
         int[] sizes = boxSizes(sigma, 3);
-        int[] tmp = new int[argb.length];
         for (int size : sizes) {
             int r = (size - 1) / 2;
             if (r < 1) continue;

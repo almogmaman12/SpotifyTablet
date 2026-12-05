@@ -22,14 +22,22 @@ public final class BackgroundBlur {
 
     private BackgroundBlur() {}
 
-    // Two small bitmaps used in turn (one is on screen while the other is drawn into), and one pixel buffer, so a new
-    // cover allocates nothing. Only the blur thread touches them; the one on screen is never written to.
-    private static Bitmap[] pair = new Bitmap[2];
-    private static int next = 0;
-    private static int[] pixels;
+    // Scratch arrays are reused, but a published bitmap is never written into again:
+    // the crossfade may still be displaying both of the preceding pictures.
+    private static int[] pixels, scratch;
+
+    static final class Result {
+        final Bitmap bitmap;
+        final float luma;
+        Result(Bitmap bitmap, float luma) { this.bitmap = bitmap; this.luma = luma; }
+    }
 
     /** [sigmaPx] is the blur strength in screen pixels (the old RenderEffect radius). Blocking; call off the main thread. */
     public static synchronized Bitmap render(Bitmap cover, int viewW, int viewH, float sigmaPx) {
+        return renderResult(cover, viewW, viewH, sigmaPx).bitmap;
+    }
+
+    static synchronized Result renderResult(Bitmap cover, int viewW, int viewH, float sigmaPx) {
         int tw = Math.max(16, viewW / DOWNSCALE), th = Math.max(16, viewH / DOWNSCALE);
         // Which part of the cover the screen shows with centerCrop.
         float scale = Math.max((float) tw / cover.getWidth(), (float) th / cover.getHeight());
@@ -37,20 +45,17 @@ public final class BackgroundBlur {
         int srcH = Math.min(cover.getHeight(), Math.round(th / scale));
         int srcX = (cover.getWidth() - srcW) / 2, srcY = (cover.getHeight() - srcH) / 2;
 
-        Bitmap small = pair[next];
-        if (small == null || small.isRecycled() || small.getWidth() != tw || small.getHeight() != th) {
-            small = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
-            pair[next] = small;
-        }
-        next = 1 - next;
-        small.eraseColor(0);
+        Bitmap small = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
         Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         new Canvas(small).drawBitmap(cover, new Rect(srcX, srcY, srcX + srcW, srcY + srcH), new Rect(0, 0, tw, th), paint);
 
-        if (pixels == null || pixels.length != tw * th) pixels = new int[tw * th];
+        if (pixels == null || pixels.length != tw * th) {
+            pixels = new int[tw * th];
+            scratch = new int[tw * th];
+        }
         int[] px = pixels;
         small.getPixels(px, 0, tw, 0, 0, tw, th);
-        BlurMath.gaussian(px, tw, th, sigmaPx / DOWNSCALE);
+        BlurMath.gaussian(px, tw, th, sigmaPx / DOWNSCALE, scratch);
         small.setPixels(px, 0, tw, 0, 0, tw, th);
         long sum = 0;
         int n = 0;
@@ -69,6 +74,6 @@ public final class BackgroundBlur {
                     new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP));
             new Canvas(small).drawRect(0, 0, tw, th, vp);
         }
-        return small;
+        return new Result(small, lastLuma);
     }
 }

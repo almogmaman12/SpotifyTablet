@@ -95,13 +95,9 @@ public class MainActivity extends AppCompatActivity {
     // "Efficient background blur": the cover is blurred once on the CPU instead of by the GPU every frame.
     private boolean efficientBlur = true;
     private volatile int blurGeneration = 0;
-    /** One worker for every background blur (a new executor, and so a new thread that never ended, used to be made each time). */
-    private static final java.util.concurrent.ExecutorService BLUR_EXECUTOR =
-            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                Thread t = new Thread(r, "blur");
-                t.setDaemon(true);
-                return t;
-            });
+    private final ArtworkWorker artworkWorker = new ArtworkWorker();
+    private final OwnedBitmapRequest blurRequest = new OwnedBitmapRequest();
+    private final OwnedBitmapRequest paletteRequest = new OwnedBitmapRequest();
     private final java.util.concurrent.ExecutorService activityIo =
             java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "dashboard-io");
@@ -1061,6 +1057,11 @@ private void fetchJellyfinVolume() {
         MemoryLog.setRestartHook(null);
         com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setNoLyricsListener(null);
         activityIo.shutdownNow();
+        ++blurGeneration;
+        ++coverThemeGeneration;
+        blurRequest.clear();
+        paletteRequest.clear();
+        artworkWorker.close();
         AppStatus.stopNetworkWatch(this);
         StatusBanner.detach();
         if (aodController != null) {
@@ -2209,6 +2210,9 @@ private void fetchJellyfinVolume() {
             if (newArtistName != null) crossfadeText(newArtistName, artist);
 
             updateCoverTheme(img);
+            ++blurGeneration;
+            blurRequest.clear();
+            artworkWorker.cancel(ArtworkWorker.BLUR);
             if (trackChanged) showSongMoment(title, artist);
             DebugLog.i("Cover", "updateUIForSong '" + title + "' cover=" + (img == null || img.isEmpty() ? "(none)" : img.startsWith("data:") ? "data" : "address"));
             if (!isDestroyed() && !isFinishing() && img != null && !img.isEmpty()) {
@@ -2274,27 +2278,19 @@ private void fetchJellyfinVolume() {
                     // Same look, blurred once on a small copy instead of by the GPU on every frame.
                     final int sigma = getSharedPreferences(Constants.PREF_NAME, MODE_PRIVATE)
                             .getInt(Constants.PREF_KEY_BLUR_INTENSITY, 100);
-                    final int generation = ++blurGeneration;
+                    final int generation = blurGeneration;
                     final int vw = backgroundBlur.getWidth() > 0 ? backgroundBlur.getWidth() : getResources().getDisplayMetrics().widthPixels;
                     final int vh = backgroundBlur.getHeight() > 0 ? backgroundBlur.getHeight() : getResources().getDisplayMetrics().heightPixels;
                     backgroundBlur.setRenderEffect(null);
-                    Glide.with(glideContext()).asBitmap().disallowHardwareConfig().override(512, 512).load(img)
-                            .into(new CustomTarget<Bitmap>() {
-                                @Override
-                                public void onResourceReady(@NonNull Bitmap resource, Transition<? super Bitmap> transition) {
-                                    BLUR_EXECUTOR.execute(() -> {
-                                        if (generation != blurGeneration) return; // a newer song is already waiting
-                                        Bitmap blurred = BackgroundBlur.render(resource, vw, vh, sigma);
-                                        runOnUiThread(() -> {
-                                            // A newer song may have arrived while this one was blurring.
-                                            if (isDestroyed() || generation != blurGeneration || backgroundBlur == null) return;
-                                            showBlurredBackground(blurred);
-                                        });
-                                    });
-                                }
-
-                                @Override public void onLoadCleared(Drawable placeholder) {}
+                    blurRequest.load(Glide.with(glideContext()), img, 512, resource ->
+                        artworkWorker.submit(ArtworkWorker.BLUR, () -> {
+                            if (generation != blurGeneration) return;
+                            BackgroundBlur.Result result = BackgroundBlur.renderResult(resource, vw, vh, sigma);
+                            runOnUiThread(() -> {
+                                if (isDestroyed() || generation != blurGeneration || backgroundBlur == null) return;
+                                showBlurredBackground(result.bitmap, result.luma);
                             });
+                        }));
                 } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                     int blurRadius = getSharedPreferences(Constants.PREF_NAME, MODE_PRIVATE)
                             .getInt(Constants.PREF_KEY_BLUR_INTENSITY, 100);
@@ -3684,13 +3680,13 @@ private void fetchJellyfinVolume() {
     }
 
     /** Puts the new blurred cover behind the player, fading from the old one when the switch is on. */
-    private void showBlurredBackground(Bitmap blurred) {
+    private void showBlurredBackground(Bitmap blurred, float luma) {
         Drawable old = backgroundBlur.getDrawable();
         if (old instanceof android.graphics.drawable.TransitionDrawable) {
             // A fade is still running: continue from the picture it was fading to.
             old = ((android.graphics.drawable.TransitionDrawable) old).getDrawable(1);
         }
-        applyReadability(BackgroundBlur.lastLuma);
+        applyReadability(luma);
         if (!bgCrossfade || old == null || !hasWindowFocus()) {
             backgroundBlur.setImageBitmap(blurred);
             return;
@@ -3979,26 +3975,21 @@ private void fetchJellyfinVolume() {
 
     /** Finds the new cover's colors on the blur worker (a small copy of the cover), then applies them. */
     private void updateCoverTheme(String img) {
+        final int generation = ++coverThemeGeneration;
+        paletteRequest.clear();
+        artworkWorker.cancel(ArtworkWorker.PALETTE);
         if (!coverThemeOn) return;
         if (img == null || img.isEmpty() || isDestroyed() || isFinishing()) { applyCoverColors(null); return; }
-        final int generation = ++coverThemeGeneration;
-        Glide.with(glideContext()).asBitmap().disallowHardwareConfig().override(160, 160).load(img)
-                .into(new CustomTarget<Bitmap>() {
-                    @Override
-                    public void onResourceReady(@NonNull Bitmap resource, Transition<? super Bitmap> transition) {
-                        BLUR_EXECUTOR.execute(() -> {
-                            if (generation != coverThemeGeneration) return; // a newer cover is already waiting
-                            final int[] colors;
-                            try { colors = CoverTheme.extract(resource); } catch (Throwable t) { return; }
-                            runOnUiThread(() -> {
-                                if (isDestroyed() || generation != coverThemeGeneration) return;
-                                applyCoverColors(colors);
-                            });
-                        });
-                    }
-
-                    @Override public void onLoadCleared(Drawable placeholder) {}
+        paletteRequest.load(Glide.with(glideContext()), img, 160, resource ->
+            artworkWorker.submit(ArtworkWorker.PALETTE, () -> {
+                if (generation != coverThemeGeneration) return;
+                final int[] colors;
+                try { colors = CoverTheme.extract(resource); } catch (RuntimeException t) { return; }
+                runOnUiThread(() -> {
+                    if (isDestroyed() || generation != coverThemeGeneration || !coverThemeOn) return;
+                    applyCoverColors(colors);
                 });
+            }));
     }
 
     /** null puts every color back to what it was before the feature. */
