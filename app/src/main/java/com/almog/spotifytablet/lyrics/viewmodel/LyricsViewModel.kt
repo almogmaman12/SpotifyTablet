@@ -9,6 +9,7 @@ import com.almog.spotifytablet.lyrics.model.withSynthesizedWordSync
 import com.almog.spotifytablet.lyrics.repository.LyricsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -298,9 +299,10 @@ class LyricsViewModel(
         isrc: String = "",
         trackId: String = ""
     ) {
-        viewModelScope.launch {
-            // One at a time, in the order asked (next song first), so they don't crowd each other
-            // or the song that is showing.
+        val key = trackId.ifBlank { "$artist|$title|$durationMs" }
+        if (prefetchJobs[key]?.isActive == true) return
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            // One at a time, in the order asked (next song first).
             prefetchLock.withLock {
                 try {
                     repository.preloadUpcomingLyrics(artist, title, album, isrc, durationMs, trackId)
@@ -309,9 +311,23 @@ class LyricsViewModel(
                 } catch (_: Exception) {}
             }
         }
+        prefetchJobs[key] = job
+        job.invokeOnCompletion {
+            viewModelScope.launch {
+                if (prefetchJobs[key] === job) prefetchJobs.remove(key)
+            }
+        }
+        job.start()
     }
 
     private val prefetchLock = kotlinx.coroutines.sync.Mutex()
+    private val prefetchJobs = mutableMapOf<String, Job>()
+
+    /** Cancel queued work that no longer belongs to the current playback queue. Main-thread only. */
+    fun retainPrefetchTracks(trackIds: Set<String>) {
+        val obsolete = prefetchJobs.keys.filter { it !in trackIds }
+        obsolete.forEach { prefetchJobs.remove(it)?.cancel() }
+    }
 
     fun clearLyrics() {
         currentSongKey = ""

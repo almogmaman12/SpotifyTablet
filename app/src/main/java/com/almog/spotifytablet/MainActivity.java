@@ -1042,6 +1042,8 @@ private void fetchJellyfinVolume() {
         handler.removeCallbacks(songUpdater);
         pollingSuspended = true;
         handler.removeCallbacks(weatherUpdater);
+        if (lyricsViewModel != null) lyricsViewModel.retainPrefetchTracks(java.util.Collections.emptySet());
+        synchronized (prefetchedTrackIds) { prefetchedTrackIds.clear(); }
     }
 
     @Override
@@ -1357,6 +1359,7 @@ private void fetchJellyfinVolume() {
     private final java.util.LinkedHashSet<String> prefetchedTrackIds = new java.util.LinkedHashSet<>();
 
     private void fetchNextTrackQueue() {
+        if (pollingSuspended || isDestroyed()) return;
         if ("auto".equals(mediaSource) && !"spotify".equals(currentAutoEffectiveSource)) {
             return;
         }
@@ -1386,6 +1389,8 @@ private void fetchJellyfinVolume() {
                         JSONObject json = new JSONObject(response.body().string());
                         if (json.has("queue")) {
                             JSONArray queue = json.getJSONArray("queue");
+                            if (pollingSuspended || isDestroyed()) return;
+                            final java.util.Set<String> queuedIds = new java.util.LinkedHashSet<>();
                             DebugLog.d(TAG, "[LyricsPrefetch] Queue fetched — " + queue.length() + " item(s) ahead");
                             if (queue.length() == 0) runOnUiThread(() -> showUpNext(""));
                             if (queue.length() > 0) {
@@ -1415,6 +1420,7 @@ private void fetchJellyfinVolume() {
                                         DebugLog.w(TAG, "[LyricsPrefetch] Queue item " + i + " missing fields — id='" + id + "' title='" + title + "' artist='" + artist + "'");
                                         continue;
                                     }
+                                    queuedIds.add(id);
                                     boolean fresh;
                                     synchronized (prefetchedTrackIds) {
                                         fresh = prefetchedTrackIds.add(id);
@@ -1427,12 +1433,20 @@ private void fetchJellyfinVolume() {
                                     if (!fresh) continue;
                                     DebugLog.d(TAG, "[LyricsPrefetch] Prefetching #" + (i + 1) + " in queue: \"" + title + "\" by " + artist);
                                     if (lyricsViewModel != null) {
-                                        runOnUiThread(() -> lyricsViewModel.prefetchQueueTrack(artist, title, album, durMs, isrc, id));
+                                        runOnUiThread(() -> {
+                                            if (!pollingSuspended && !isDestroyed())
+                                                lyricsViewModel.prefetchQueueTrack(artist, title, album, durMs, isrc, id);
+                                        });
                                     }
                                 }
                             } else {
                                 DebugLog.d(TAG, "[LyricsPrefetch] Queue is empty — nothing to prefetch");
                             }
+                            synchronized (prefetchedTrackIds) { prefetchedTrackIds.retainAll(queuedIds); }
+                            runOnUiThread(() -> {
+                                if (lyricsViewModel != null && !isDestroyed())
+                                    lyricsViewModel.retainPrefetchTracks(queuedIds);
+                            });
                         } else {
                             DebugLog.w(TAG, "[LyricsPrefetch] Queue API response has no 'queue' key — HTTP " + response.code());
                         }
