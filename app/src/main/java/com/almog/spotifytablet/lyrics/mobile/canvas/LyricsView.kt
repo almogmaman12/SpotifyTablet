@@ -494,6 +494,7 @@ fun LyricsView(
         // out over the 48dp just above.
         val maskStops = lyricsMaskStops(canvasHeight, density.density * maskScale)
         val fadeBrush = remember(maskStops) { maskBrush(maskStops) }
+        val pinnedMask = remember { PinnedMaskCache() }
         val pinnedFadePx = PINNED_FADE_DP * density.density
 
         // Where each credit row sits below the last line, in content space (before scrolling).
@@ -512,7 +513,7 @@ fun LyricsView(
                 .drawWithContent {
                     drawContent()
                     val covered = maskBottomUpdated()
-                    val brush = if (covered <= 0f) fadeBrush else maskBrush(
+                    val brush = if (covered <= 0f) fadeBrush else pinnedMask.brush(
                         maskStops.copy(
                             innerBottom = ((size.height - covered - pinnedFadePx) / size.height).coerceIn(maskStops.innerTop, 1f),
                             outerBottom = ((size.height - covered) / size.height).coerceIn(maskStops.innerTop, 1f),
@@ -622,6 +623,15 @@ fun LyricsView(
             val footerScroll = scrollOffsetFor(lineLayouts.size)
             drawFooterRows(footerLayouts, footerRowTops().map { it + footerScroll }, footerSlot.startPx, avatars)
         }
+    }
+}
+
+private class PinnedMaskCache {
+    private var lastStops: LyricsMaskStops? = null
+    private var lastBrush: Brush? = null
+    fun brush(stops: LyricsMaskStops): Brush {
+        if (lastStops == stops) lastBrush?.let { return it }
+        return maskBrush(stops).also { lastStops = stops; lastBrush = it }
     }
 }
 

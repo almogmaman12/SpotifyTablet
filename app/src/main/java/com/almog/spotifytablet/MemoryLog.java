@@ -40,6 +40,7 @@ public final class MemoryLog {
     private static final java.util.concurrent.atomic.AtomicBoolean cleaning =
             new java.util.concurrent.atomic.AtomicBoolean();
     private static int diskLines = -1;
+    private static long previousCpuMs, previousCpuWallMs;
 
     // The old deaths came when the total climbed about 4 MB a minute up to 200-240 MB. Since the fixes the total is flat
     // for hours (about 185-190 MB with 600 MB of the tablet free), so a fixed mark near 185 only restarted a healthy app
@@ -206,7 +207,14 @@ public final class MemoryLog {
             am.getMemoryInfo(si);
             avail = si.availMem >> 20;
         }
-        return fmt.format(new Date()) + "  java " + javaUsed + " MB  native " + nativeHeap + " MB  graphics "
+        long now = android.os.SystemClock.elapsedRealtime();
+        long cpu = android.os.Process.getElapsedCpuTime();
+        String cpuPercent = previousCpuWallMs > 0 && now > previousCpuWallMs
+                ? String.format(Locale.US, "%.1f%%", 100.0 * (cpu - previousCpuMs) / (now - previousCpuWallMs))
+                : "warming up";
+        previousCpuMs = cpu;
+        previousCpuWallMs = now;
+        return fmt.format(new Date()) + "  cpu " + cpuPercent + "  java " + javaUsed + " MB  native " + nativeHeap + " MB  graphics "
                 + kb(gfx) + " MB  code " + kb(code) + " MB  total " + (mi.getTotalPss() >> 10) + " MB  tablet free " + avail + " MB  threads " + threadCount() + "  fds " + fdCount();
     }
 

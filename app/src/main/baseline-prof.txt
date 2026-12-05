@@ -8,3 +8,13 @@ HSPLcom/almog/spotifytablet/lyrics/viewmodel/LyricsViewModel;->setPlaybackAnchor
 HSPLcom/almog/spotifytablet/MainActivity;->onCreate(Landroid/os/Bundle;)V
 HSPLcom/almog/spotifytablet/MainActivity;->updateProgress()V
 HSPLcom/almog/spotifytablet/MainActivity;->updateProgressDisplay(I)V
+
+# Native mobile renderer hot classes (class rules avoid compiler-generated Compose signature drift).
+Lcom/almog/spotifytablet/lyrics/mobile/MobileLyricsKt;
+Lcom/almog/spotifytablet/lyrics/mobile/canvas/LyricsViewKt;
+Lcom/almog/spotifytablet/lyrics/mobile/canvas/LyricsRendererKt;
+Lcom/almog/spotifytablet/lyrics/mobile/animation/LyricsAnimator;
+Lcom/almog/spotifytablet/lyrics/mobile/animation/TimelineStateCache;
+HSPLcom/almog/spotifytablet/lyrics/mobile/animation/TimelineStateCache;->states(Ljava/util/List;D)Ljava/util/List;
+Lcom/almog/spotifytablet/lyrics/mobile/canvas/ScrollManager;
+Lcom/almog/spotifytablet/lyrics/mobile/canvas/LyricsLayoutCalculator;

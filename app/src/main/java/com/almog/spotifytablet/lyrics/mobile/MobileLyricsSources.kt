@@ -19,6 +19,8 @@ import com.almog.spotifytablet.lyrics.model.LyricTrack
 import com.almog.spotifytablet.lyrics.model.WordSync
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -160,6 +162,40 @@ object MobileLyricsSources {
 
     /** Lookups run here, not in the caller, so a slow better source can finish after the first answer is shown. */
     private val lookupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private data class FlightKey(
+        val request: LyricsLookupRequest,
+        val identity: Pair<Long, List<String>>,
+        val capMs: Long,
+    )
+    private class Flight(
+        val best: AtomicReference<RemoteLyricsResolution?>,
+        val job: Deferred<RemoteLyricsResolution?>,
+    )
+    private val flights = mutableMapOf<FlightKey, Flight>()
+
+    private fun lookup(
+        backend: NextLyricsBackend, request: LyricsLookupRequest,
+        cached: NextLyricsBackend.CachedPick?, backgroundCapMs: Long,
+    ): Flight = synchronized(flights) {
+        val key = FlightKey(request, backend.lookupIdentity(), backgroundCapMs)
+        flights[key]?.takeIf { it.job.isActive }?.let { return@synchronized it }
+        val known = cached?.answers?.toMutableMap() ?: mutableMapOf()
+        val best = AtomicReference<RemoteLyricsResolution?>(cached?.resolution)
+        val job = lookupScope.async(start = CoroutineStart.LAZY) {
+            val r = withTimeoutOrNull(backgroundCapMs) { backend.resolve(request, known) { best.set(it) } }
+            if (r != null && backend.lookupIdentity() == key.identity) {
+                backend.store(request, r)
+                com.almog.spotifytablet.DebugLog.i("LyricSources",
+                    "${request.title}: " + r.attempts.joinToString(", ") { "${it.sourceId}=${it.outcome}" })
+            }
+            r
+        }
+        val flight = Flight(best, job)
+        flights[key] = flight
+        job.invokeOnCompletion { synchronized(flights) { if (flights[key] === flight) flights.remove(key) } }
+        job.start()
+        flight
+    }
 
     suspend fun fetch(
         artist: String,
@@ -202,17 +238,9 @@ object MobileLyricsSources {
                 cached.resolution
             } else {
                 // Answers that land stay in [known]; [best] is the pick so far, readable at any moment.
-                val known = cached?.answers?.toMutableMap() ?: mutableMapOf()
-                val best = AtomicReference<RemoteLyricsResolution?>(cached?.resolution)
-                val job = lookupScope.async {
-                    val r = withTimeoutOrNull(backgroundCapMs) { backend.resolve(request, known) { best.set(it) } }
-                    if (r != null) {
-                        backend.store(request, r)
-                        com.almog.spotifytablet.DebugLog.i("LyricSources",
-                            "${request.title}: " + r.attempts.joinToString(", ") { "${it.sourceId}=${it.outcome}" })
-                    }
-                    r
-                }
+                val flight = lookup(backend, request, cached, backgroundCapMs)
+                val best = flight.best
+                val job = flight.job
                 var answered = withTimeoutOrNull(softBudgetMs) { job.await() }
                 if (answered == null && best.get() !is RemoteLyricsResolution.Found) {
                     answered = withTimeoutOrNull(hardBudgetMs - softBudgetMs) { job.await() }

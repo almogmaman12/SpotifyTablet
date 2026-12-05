@@ -27,6 +27,7 @@ import retrofit2.converter.gson.GsonConverterFactory
 internal class NextLyricsBackend(context: Context, private val defaultKey: String) {
     private val diskCache = File(context.cacheDir, "lyrics")
     private val cacheLock = Any()
+    private val lookupRevision = java.util.concurrent.atomic.AtomicLong()
     private val pruneTimes = mutableMapOf<File, Long>()
 
     private fun writeCached(file: File, json: String, maxAgeMs: Long, maxBytes: Long) = synchronized(cacheLock) {
@@ -60,7 +61,9 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
         android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8)
     }
     private val preferences = context.getSharedPreferences("lyrics_sources", Context.MODE_PRIVATE)
-    private val client = com.almog.spotifytablet.NetworkClient.getInstance().newBuilder()
+    private val client = OkHttpClient.Builder()
+        .connectionPool(com.almog.spotifytablet.NetworkClient.getInstance().connectionPool)
+        .dispatcher(com.almog.spotifytablet.NetworkClient.getInstance().dispatcher)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
@@ -161,6 +164,8 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
             pruneTimes.clear()
         }
     }
+
+    fun lookupIdentity(): Pair<Long, List<String>> = lookupRevision.get() to enabledOrder()
 
     private fun enabledOrder(): List<String> = policy().let { p ->
         val revisions = providers.mapNotNull { (it as? CustomLyricsProvider)?.source }.associate { it.id to it.revision }
@@ -481,6 +486,7 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
         source = RemoteLyricsSource(all, cooldowns)
         descriptors = all.map(RemoteLyricsProvider::descriptor)
             .sortedWith(compareBy<LyricsSourceDescriptor> { it.defaultPriority }.thenBy { it.id })
+        lookupRevision.incrementAndGet()
     }
 
     fun setPolicy(order: List<String>, disabledSourceIds: Set<String>) {

@@ -201,6 +201,7 @@ class LyricsAnimator(
 
     /** Frozen word states per line — reused verbatim on frames where the line isn't touched. */
     private val cachedWordStates = mutableMapOf<Int, List<WordAnimState>>()
+    private val settledWordStates = mutableMapOf<Int, List<WordAnimState>>()
     private val cachedLineGradient = mutableMapOf<Int, Float>()
     private val cachedLineGlow = mutableMapOf<Int, Float>()
 
@@ -231,6 +232,7 @@ class LyricsAnimator(
         lineOpacityAnims.clear()
         lineScaleAnims.clear()
         cachedWordStates.clear()
+        settledWordStates.clear()
         cachedLineGradient.clear()
         cachedLineGlow.clear()
         appleFinalStates.clear()
@@ -276,6 +278,7 @@ class LyricsAnimator(
             cachedFor = lines
             cachedRomanizationFor = romanizationLines
             cachedWordStates.clear()
+        settledWordStates.clear()
             appleFinalStates.clear()
             wordSpringsMap.clear()
             letterSpringsMap.clear()
@@ -313,7 +316,7 @@ class LyricsAnimator(
             // line — the renderer treats every non-active line's words identically regardless of
             // Sung/NotSung, so line opacity can go back to tracking lineState alone.
             val stillFinalizing = lineState == ElementState.Sung &&
-                (shouldFinalize(lines, lineIdx, processedPosition) || !isSettled(cachedWordStates[lineIdx]))
+                (shouldFinalize(lines, lineIdx, processedPosition) || !isLineSettled(lineIdx))
             val afterActive = states.getOrNull(lineIdx - 1) == ElementState.Active
             val opacity = animateLineOpacity(lineIdx, line, lineState, isActive, lyricsType, minimalLook, allSung, afterActive)
             val lineScale = when {
@@ -372,6 +375,7 @@ class LyricsAnimator(
                             }
                         }
                         cachedWordStates[lineIdx] = states
+                        settledWordStates.remove(lineIdx)
                         states
                     }
                     stillFinalizing -> {
@@ -384,6 +388,7 @@ class LyricsAnimator(
                             }
                         }
                         cachedWordStates[lineIdx] = states
+                        settledWordStates.remove(lineIdx)
                         states
                     }
                     else -> {
@@ -751,6 +756,14 @@ class LyricsAnimator(
      * background line's "next line" in list order may already be Sung from a much earlier point
      * in the song — which would otherwise freeze the line mid-transition, never fully lighting up.
      */
+    private fun isLineSettled(lineIdx: Int): Boolean {
+        val words = cachedWordStates[lineIdx] ?: return false
+        if (settledWordStates[lineIdx] === words) return true
+        val settled = isSettled(words)
+        if (settled) settledWordStates[lineIdx] = words else settledWordStates.remove(lineIdx)
+        return settled
+    }
+
     private fun isSettled(states: List<WordAnimState>?): Boolean {
         if (states == null) return false
         return states.all { w ->
@@ -1071,6 +1084,7 @@ class LyricsAnimator(
     /** Drops what a line remembers of being sung, so it animates from the start the next time. */
     private fun forgetLine(lineIdx: Int) {
         cachedWordStates.remove(lineIdx)
+        settledWordStates.remove(lineIdx)
         cachedLineGradient.remove(lineIdx)
         cachedLineGlow.remove(lineIdx)
         lineGlowSprings.remove(lineIdx)

@@ -132,3 +132,8 @@ renderer and animation, lyrics sources and blending, translation, and romanizati
 `MobileLyricsSources.kt` and `MobileTranslation.kt` connect it to this app. Settings > "Lyrics renderer,
 romanization and translation" chooses the renderer (Spicy Mobile / Spicy web view / original native).
 Apple's SF fonts used by the original are not included; the system sans font is used instead.
+
+
+## Performance and verification
+
+Development and Android CI run on [main](https://github.com/almogmaman12/SpotifyTablet/tree/main). See [the performance verification guide](docs/PERFORMANCE.md) for the unchanged-visual contract, device benchmarks and endurance tests. The normal build keeps the original visual settings and release behavior. An experimental R8/resource-shrunk release can be built with `./gradlew :app:assembleRelease -PoptimizeRelease=true`; validate it on the target tablet before adopting it.

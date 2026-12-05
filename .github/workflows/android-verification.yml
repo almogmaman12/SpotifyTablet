@@ -33,6 +33,13 @@ jobs:
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Build and run JVM tests
         run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+      - name: Preserve original release APK
+        if: success()
+        run: |
+          mkdir -p app/build/outputs/apk/comparison
+          cp app/build/outputs/apk/release/*.apk app/build/outputs/apk/comparison/
+      - name: Build experimental optimized release
+        run: bash gradlew --no-daemon :app:assembleRelease -PoptimizeRelease=true
       - name: Record APK sizes
         if: success()
         run: |

@@ -13,6 +13,9 @@ if (localPropsFile.exists()) {
     localPropsFile.withInputStream { localProps.load(it) }
 }
 
+// Explicit opt-in until the optimized APK passes on-device parity and reflection tests.
+def optimizeRelease = providers.gradleProperty("optimizeRelease").map { it.toBoolean() }.orElse(false)
+
 android {
     packaging {
         resources {
@@ -49,7 +52,8 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled optimizeRelease.get()
+            shrinkResources optimizeRelease.get()
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
