@@ -1,0 +1,46 @@
+name: Android verification
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check visual resource parity with pre-optimization main
+        run: |
+          git diff --exit-code b643fbaa3bd37f00f255d5b4941407340bf00587 HEAD -- app/src/main/res app/src/main/assets
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build and run JVM tests
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+      - name: Record APK sizes
+        if: success()
+        run: |
+          echo '### APK sizes (bytes)' >> "$GITHUB_STEP_SUMMARY"
+          find app/build/outputs/apk -name '*.apk' -printf '%s %p\n' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-verification
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/outputs/apk/
+          if-no-files-found: ignore
