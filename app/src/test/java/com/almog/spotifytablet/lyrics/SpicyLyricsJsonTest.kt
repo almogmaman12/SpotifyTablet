@@ -54,15 +54,31 @@ class SpicyLyricsJsonTest {
     }
 
     @Test
-    fun backgroundLine_attachesToOverlappingLead_andOrphanIsPromoted() {
+    fun backgroundLines_followSourceOrder_evenWhenAnEchoIsDelayed() {
         val lead = line(1000, 5000, "Lead", listOf(word("Lead", 1000, 5000, space = false)))
         val bgOverlap = line(2000, 4000, "(ooh)", listOf(word("(ooh)", 2000, 4000, space = false)), bg = true, agent = "bg")
-        val bgOrphan = line(9000, 10000, "(echo)", listOf(word("(echo)", 9000, 10000, space = false)), bg = true, agent = "bg")
-        val groups = SpicyLyricsJson.groupBackground(listOf(lead, bgOverlap, bgOrphan))
-        assertEquals(2, groups.size)
-        assertEquals(listOf(bgOverlap), groups[0].second)
-        assertEquals(bgOrphan, groups[1].first)
-        assertTrue(groups[1].second.isEmpty())
+        val bgEcho = line(9000, 10000, "(echo)", listOf(word("(echo)", 9000, 10000, space = false)), bg = true, agent = "bg")
+        val groups = SpicyLyricsJson.groupBackground(listOf(lead, bgOverlap, bgEcho))
+        assertEquals(1, groups.size)
+        assertEquals(lead, groups[0].first)
+        assertEquals(listOf(bgOverlap, bgEcho), groups[0].second)
+    }
+
+    @Test
+    fun delayedBackgroundStaysWithItsOwnLeadRatherThanOverlappingNextLead() {
+        val first = line(0, 1000, "First")
+        val echo = line(1800, 2200, "Echo", bg = true)
+        val next = line(1500, 3000, "Next")
+        val groups = SpicyLyricsJson.groupBackground(listOf(first, echo, next))
+        assertEquals(listOf(first to listOf(echo), next to emptyList<LyricLine>()), groups)
+    }
+
+    @Test
+    fun leadingBackgroundWithoutLeadIsRetained() {
+        val opening = line(0, 1000, "Opening", bg = true)
+        val lead = line(2000, 3000, "Lead")
+        assertEquals(listOf(opening to emptyList<LyricLine>(), lead to emptyList<LyricLine>()),
+            SpicyLyricsJson.groupBackground(listOf(opening, lead)))
     }
 
     @Test
