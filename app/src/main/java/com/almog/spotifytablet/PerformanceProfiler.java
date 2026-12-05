@@ -18,6 +18,7 @@ public final class PerformanceProfiler {
     private static long count, late, sumUs, maxUs, gpuCount, gpuSumUs, dropped;
     private static long firstDraw = -1;
     private static boolean loaded;
+    private static int samplesSinceCompaction = 60;
     private static long lastSample;
     private static volatile String report = "Collecting performance samples";
     private static volatile String growth = "Collecting performance samples";
@@ -69,16 +70,25 @@ public final class PerformanceProfiler {
         history.add(s, now);
         report = history.report();
         growth = history.growthHint();
-        // One small bounded atomic snapshot per minute, never on the UI or frame callback thread.
-        FileOutputStream out = null;
-        try {
-            out = file.startWrite();
-            StringBuilder b = new StringBuilder();
-            for (PerformanceHistory.Sample item : history.entries()) b.append(item.encode()).append('\n');
-            out.write(b.toString().getBytes(StandardCharsets.UTF_8));
-            file.finishWrite(out);
-        } catch (IOException e) {
-            if (out != null) file.failWrite(out);
+        // Append one line per minute; compact atomically at startup and roughly hourly.
+        // A truncated last line from a process death is discarded by decode on reload.
+        if (samplesSinceCompaction >= 60) {
+            FileOutputStream out = null;
+            try {
+                out = file.startWrite();
+                StringBuilder b = new StringBuilder();
+                for (PerformanceHistory.Sample item : history.entries()) b.append(item.encode()).append('\n');
+                out.write(b.toString().getBytes(StandardCharsets.UTF_8));
+                file.finishWrite(out);
+                samplesSinceCompaction = 0;
+            } catch (IOException e) {
+                if (out != null) file.failWrite(out);
+            }
+        } else {
+            try (FileOutputStream out = new FileOutputStream(file.getBaseFile(), true)) {
+                out.write((s.encode() + "\n").getBytes(StandardCharsets.UTF_8));
+                samplesSinceCompaction++;
+            } catch (IOException e) { samplesSinceCompaction = 60; }
         }
     }
     public static String report() { return report; }

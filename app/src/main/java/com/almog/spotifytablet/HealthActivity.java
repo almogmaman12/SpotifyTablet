@@ -120,7 +120,16 @@ public class HealthActivity extends AppCompatActivity {
 
         // ---- Performance (already aggregated off the UI thread) ----
         header("Performance · last 24 hours");
-        row("Recorded performance", "Local", MUTED, PerformanceProfiler.report());
+        LinearLayout performanceCard = row("Recorded performance", "Local", MUTED,
+                PerformanceProfiler.report() + "\nLong press to copy report");
+        performanceCard.setOnLongClickListener(v -> {
+            android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null) return false;
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Performance",
+                    PerformanceProfiler.report() + "\nMemory growth: " + PerformanceProfiler.growthHint()));
+            return true;
+        });
         String growth = PerformanceProfiler.growthHint();
         row("Memory growth", growth.startsWith("Investigate:") ? "Investigate" : "Monitor",
                 growth.startsWith("Investigate:") ? WARN : MUTED, growth);
@@ -201,7 +210,7 @@ public class HealthActivity extends AppCompatActivity {
         list.addView(t);
     }
 
-    private void row(String label, String value, int valueColor, String hint) {
+    private LinearLayout row(String label, String value, int valueColor, String hint) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundColor(CARD);
@@ -223,6 +232,7 @@ public class HealthActivity extends AppCompatActivity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(2);
         list.addView(card, lp);
+        return card;
     }
 
     private TextView text(String s, float sp, int color) {

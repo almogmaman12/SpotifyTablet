@@ -21,6 +21,10 @@ jobs:
       - name: Check visual resource parity with pre-optimization main
         run: |
           git diff --exit-code b643fbaa3bd37f00f255d5b4941407340bf00587 HEAD -- app/src/main/res app/src/main/assets
+      - name: Test exact screenshot regression tooling
+        run: |
+          python -m pip install 'Pillow>=11,<13'
+          python -m unittest discover -s tools -p 'test_device_performance.py'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

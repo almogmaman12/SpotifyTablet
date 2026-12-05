@@ -49,23 +49,56 @@ def collect(args):
         time.sleep(min(args.interval, args.seconds - elapsed))
         i += 1
 
-def compare(args):
+def compare_pair(before, after, diff=None):
     try:
         from PIL import Image, ImageChops
     except ImportError:
         raise SystemExit("Install Pillow locally: python -m pip install Pillow")
-    with Image.open(args.before) as x, Image.open(args.after) as y:
+    with Image.open(before) as x, Image.open(after) as y:
         a, b = x.convert("RGB"), y.convert("RGB")
         if a.size != b.size:
-            raise SystemExit(f"Different image dimensions: {a.size} vs {b.size}")
-        diff = ImageChops.difference(a, b)
-        count = sum(pixel != (0, 0, 0) for pixel in diff.getdata())
+            return {"error": f"Different image dimensions: {a.size} vs {b.size}"}
+        delta = ImageChops.difference(a, b)
+        count = sum(pixel != (0, 0, 0) for pixel in delta.getdata())
         total = a.width * a.height
-        print(json.dumps({"different_pixels": count, "total_pixels": total,
-                          "percent": count * 100 / total}, indent=2))
-        if args.diff:
-            diff.save(args.diff)
-        raise SystemExit(1 if count else 0)
+        if diff:
+            delta.save(diff)
+        return {"different_pixels": count, "total_pixels": total,
+                "percent": count * 100 / total}
+
+def compare(args):
+    result = compare_pair(args.before, args.after, args.diff)
+    print(json.dumps(result, indent=2))
+    raise SystemExit(1 if result.get("error") or result["different_pixels"] else 0)
+
+def compare_suite(args):
+    before, after = Path(args.before), Path(args.after)
+    expected = {p.relative_to(before) for p in before.rglob("*.png")}
+    actual = {p.relative_to(after) for p in after.rglob("*.png")}
+    failures = 0
+    results = []
+    if not expected or not actual:
+        raise SystemExit("Both directories must contain PNG screenshots")
+    for name in sorted(expected | actual):
+        if name not in expected or name not in actual:
+            result = {"error": "Missing baseline" if name not in expected else "Missing candidate"}
+        else:
+            diff = Path(args.diff_dir) / name if args.diff_dir else None
+            if diff:
+                diff.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                result = compare_pair(before / name, after / name, diff)
+            except (OSError, ValueError) as exc:
+                result = {"error": str(exc)}
+        if result.get("error") or result.get("different_pixels", 0):
+            failures += 1
+        results.append({"name": name.as_posix(), **result})
+    report = {"screenshots": len(results), "failures": failures, "results": results}
+    output = json.dumps(report, indent=2)
+    if args.report:
+        Path(args.report).write_text(output + "\n", encoding="utf-8")
+    print(output)
+    raise SystemExit(1 if failures else 0)
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -81,6 +114,12 @@ def main():
     d.add_argument("after")
     d.add_argument("--diff")
     d.set_defaults(fn=compare)
+    suite = sub.add_parser("compare-suite", help="Compare complete matching screenshot directories")
+    suite.add_argument("before")
+    suite.add_argument("after")
+    suite.add_argument("--diff-dir")
+    suite.add_argument("--report")
+    suite.set_defaults(fn=compare_suite)
     args = p.parse_args()
     if args.command == "collect" and (args.seconds < 0 or args.interval <= 0):
         p.error("seconds must be nonnegative and interval positive")

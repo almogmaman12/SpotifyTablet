@@ -177,10 +177,10 @@ internal fun footerRowTops(rows: List<FooterRow>, startY: Float): List<Float> {
     return rows.map { row -> (y + row.marginTop).also { y = it + row.height } }
 }
 
-internal fun DrawScope.drawFooterRows(rows: List<FooterRow>, tops: List<Float>, x: Float, avatars: Map<String, ImageBitmap>) {
+internal fun DrawScope.drawFooterRows(rows: List<FooterRow>, tops: List<Float>, x: Float, avatars: Map<String, ImageBitmap>, scrollOffset: Float? = null) {
     for (i in 0 until minOf(rows.size, tops.size)) {
         val row = rows[i]
-        val y = tops[i]
+        val y = if (scrollOffset == null) tops[i] else tops[i] + scrollOffset
         val textHeight = row.text.size.height.toFloat()
         drawText(
             textLayoutResult = row.text,

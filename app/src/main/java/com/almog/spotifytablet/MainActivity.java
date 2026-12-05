@@ -227,16 +227,13 @@ public class MainActivity extends AppCompatActivity {
     private int momentHoldMs = 1900;
     private int panelStrengthPct = 8;
     private int posterWidthPct = 55;
-    private final Runnable visualTick = new Runnable() {
-        @Override public void run() {
-            updateChorusGlow();
-            syncCoverDrift();
-            updateColorJourney();
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (now - lastLockCheck > 20_000L) { lastLockCheck = now; holdScreenOn(); }
-            if (activityResumed) handler.postDelayed(this, 500);
-        }
-    };
+    private final PeriodicUiTask visualTick = new PeriodicUiTask(handler, 500, () -> {
+        updateChorusGlow();
+        syncCoverDrift();
+        updateColorJourney();
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastLockCheck > 20_000L) { lastLockCheck = now; holdScreenOn(); }
+    });
     private android.widget.ImageView coverReflection;
     private View songMoment;
     private TextView songMomentTitle, songMomentArtist;
@@ -1058,6 +1055,7 @@ private void fetchJellyfinVolume() {
     @Override
     protected void onDestroy() {
         frameProfiler.stop();
+        visualTick.stop();
         super.onDestroy();
         MemoryLog.setRestartHook(null);
         com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setNoLyricsListener(null);
@@ -1374,6 +1372,7 @@ private void fetchJellyfinVolume() {
     }
     /** Queue songs whose lyrics were already requested, so each is fetched once. */
     private final java.util.LinkedHashSet<String> prefetchedTrackIds = new java.util.LinkedHashSet<>();
+    private final java.util.concurrent.atomic.AtomicBoolean queueFetchInFlight = new java.util.concurrent.atomic.AtomicBoolean();
 
     private void fetchNextTrackQueue() {
         if (pollingSuspended || isDestroyed()) return;
@@ -1384,10 +1383,11 @@ private void fetchJellyfinVolume() {
         if (prefetchAhead() <= 0) return;
         if (accessToken == null || accessToken.isEmpty()) return;
 
-        long now = System.currentTimeMillis();
-        if (now - lastQueueFetchTime < 15000) { // also when the queue is empty: it used to ask on every poll then
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (lastQueueFetchTime != 0 && now - lastQueueFetchTime < 15000) { // also when the queue is empty: it used to ask on every poll then
             return;
         }
+        if (!queueFetchInFlight.compareAndSet(false, true)) return;
         lastQueueFetchTime = now;
 
         Request request = new Request.Builder()
@@ -1397,6 +1397,7 @@ private void fetchJellyfinVolume() {
 
         http.newCall(request).enqueue(new Callback() {
             @Override public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                queueFetchInFlight.set(false);
                 DebugLog.e(TAG, "[LyricsPrefetch] Queue API call failed: " + e.getMessage());
             }
 
@@ -1473,6 +1474,7 @@ private void fetchJellyfinVolume() {
                 } catch (Exception e) {
                     DebugLog.e(TAG, "Queue fetch error: " + e.getMessage());
                 } finally {
+                    queueFetchInFlight.set(false);
                     if (response != null) response.close();
                 }
             }
@@ -1880,8 +1882,7 @@ private void fetchJellyfinVolume() {
         momentOn = prefs.getBoolean(SettingsActivity.PREF_SONG_MOMENT, true);
         coverDriftOn = prefs.getBoolean(SettingsActivity.PREF_COVER_DRIFT, true);
         applyLooksPrefs(prefs);
-        handler.removeCallbacks(visualTick);
-        handler.post(visualTick);
+        visualTick.start();
         com.almog.spotifytablet.lyrics.mobile.canvas.LyricsTheme.INSTANCE.setChorusMode(prefs.getBoolean(SettingsActivity.PREF_CHORUS_MODE, true));
         com.almog.spotifytablet.lyrics.mobile.canvas.LyricsTheme.INSTANCE.setSingerColors(prefs.getBoolean(SettingsActivity.PREF_SINGER_COLORS, true));
         holdScreenOn();
@@ -2009,7 +2010,7 @@ private void fetchJellyfinVolume() {
         activityResumed = false;
         handler.removeCallbacks(memoryCleanup);
         collectGarbageSoon();
-        handler.removeCallbacks(visualTick);
+        visualTick.stop();
         syncCoverDrift();
         releaseScreenLock();
         try { unregisterReceiver(screenStateReceiver); } catch (Exception ignored) { }

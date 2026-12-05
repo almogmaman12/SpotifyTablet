@@ -515,7 +515,8 @@ fun LyricsView(
 
         // Where each credit row sits below the last line, in content space (before scrolling).
         // Shared by drawing and tapping so a tap always lands on what was drawn.
-        fun footerRowTops(): List<Float> = footerRowTops(
+        val footerTopsCache = remember { FooterTopsCache() }
+        fun footerRowTops(): List<Float> = footerTopsCache.tops(
             footerLayouts,
             lineLayouts.lastOrNull()?.let { layout ->
                 dynamicYOffsets.getOrElse(lineLayouts.lastIndex) { layout.yOffset } + layout.height
@@ -637,8 +638,22 @@ fun LyricsView(
             }
 
             val footerScroll = scrollOffsetFor(lineLayouts.size)
-            drawFooterRows(footerLayouts, footerRowTops().map { it + footerScroll }, footerSlot.startPx, avatars)
+            drawFooterRows(footerLayouts, footerRowTops(), footerSlot.startPx, avatars, scrollOffset = footerScroll)
         }
+    }
+}
+
+private class FooterTopsCache {
+    private var previousRows: List<FooterRow>? = null
+    private var previousStart = Float.NaN
+    private var previousTops = emptyList<Float>()
+    fun tops(rows: List<FooterRow>, start: Float): List<Float> {
+        if (previousRows !== rows || previousStart.toBits() != start.toBits()) {
+            previousRows = rows
+            previousStart = start
+            previousTops = footerRowTops(rows, start)
+        }
+        return previousTops
     }
 }
 
