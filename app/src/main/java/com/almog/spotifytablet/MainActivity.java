@@ -81,7 +81,7 @@ public class MainActivity extends AppCompatActivity {
     }
     private static final long VOLUME_REPEAT_INTERVAL = 200L;
     // These two are user-configurable via Settings and refreshed in onResume:
-    private boolean pollingSuspended = false;
+    private volatile boolean pollingSuspended = false;
     // Always-on display options (Settings → Display → Always-on display), refreshed in onResume.
     private boolean aodShowWeather = true, aodShowQuote = true, aodShowShabbat = true, aodShowEvent = false;
     private TextView clockEventText, newUpNextText;
@@ -1028,6 +1028,7 @@ private void fetchJellyfinVolume() {
         // Polling was suspended in onStop (battery); resume it now that we are visible again.
         if (pollingSuspended) {
             pollingSuspended = false;
+            handler.post(weatherUpdater);
             handler.removeCallbacks(songUpdater);
             handler.post(songUpdater);
         }
@@ -1040,6 +1041,7 @@ private void fetchJellyfinVolume() {
         // Screen off / app hidden: nobody sees the result, so stop polling the servers.
         handler.removeCallbacks(songUpdater);
         pollingSuspended = true;
+        handler.removeCallbacks(weatherUpdater);
     }
 
     @Override
@@ -1060,6 +1062,7 @@ private void fetchJellyfinVolume() {
     private float playbackSpeed = 1.0f;
 
     private void updateProgress() {
+        if (pollingSuspended || isDestroyed()) return;
         // When the clock overlay is visible we do zero work and do NOT reschedule —
         // showClock(false) will re-post us when it hides the clock.
         if (clockOverlay != null && clockOverlay.getVisibility() == View.VISIBLE) {
@@ -1078,6 +1081,7 @@ private void fetchJellyfinVolume() {
     }
 
     private void fetchCurrentSong() {
+        if (pollingSuspended || isDestroyed()) return;
         if (!isSpotifyUpdateEnabled) {
             DebugLog.d(TAG, "Spotify updates disabled, skipping fetch.");
             handler.removeCallbacks(songUpdater);
@@ -1516,7 +1520,17 @@ private void fetchJellyfinVolume() {
         // No UI buttons remain to sync.
     }
 
+    private final Runnable weatherUpdater = this::updateWeather;
+    private final java.util.concurrent.atomic.AtomicBoolean weatherInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private void scheduleWeather(long delayMs) {
+        handler.removeCallbacks(weatherUpdater);
+        if (!pollingSuspended && !isDestroyed()) handler.postDelayed(weatherUpdater, delayMs);
+    }
+
     private void updateWeather() {
+        if (pollingSuspended || isDestroyed() || !weatherInFlight.compareAndSet(false, true)) return;
+        handler.removeCallbacks(weatherUpdater);
         String url = "https://api.weatherapi.com/v1/current.json?key=" + WEATHER_API_KEY + "&q=" + CITY + "&aqi=no";
         Request request = new Request.Builder()
                 .url(url)
@@ -1572,6 +1586,7 @@ private void fetchJellyfinVolume() {
                         final String finalDesc = desc;
 
                         runOnUiThread(() -> {
+                            if (isDestroyed()) return;
                             // Using finalDesc here fixes the compilation error
                             String weatherString = "|   "+ finalDesc + "  •  " +Math.round(temp)  +  "°"  ;
                             String shortWeatherString = Math.round(temp) + "°C • " + finalDesc;
@@ -1589,20 +1604,23 @@ private void fetchJellyfinVolume() {
                             }
                         });
 
-                        handler.postDelayed(() -> updateWeather(), 900000L);
+                        scheduleWeather(900000L);
 
                     } catch (Exception e) {
-                        handler.postDelayed(() -> updateWeather(), 60000L);
+                        scheduleWeather(60000L);
                     }
                 }
             } finally {
+            weatherInFlight.set(false);
+            if (!response.isSuccessful()) scheduleWeather(60000L);
             if (response != null) response.close();
         }
     }
 
             @Override
             public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                handler.postDelayed(() -> updateWeather(), 20000L);
+                weatherInFlight.set(false);
+                scheduleWeather(20000L);
             }
         });
     }

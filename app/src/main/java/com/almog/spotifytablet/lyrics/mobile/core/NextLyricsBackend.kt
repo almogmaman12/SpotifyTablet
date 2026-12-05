@@ -150,13 +150,16 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
     }
 
     fun forget(request: LyricsLookupRequest) {
-        cacheFile(request).delete()
+        synchronized(cacheLock) { android.util.AtomicFile(cacheFile(request)).delete() }
     }
 
     /** Drops every stored pick and Genius lookup; the next lookups ask the sources again. */
     fun clearCache() {
-        diskCache.deleteRecursively()
-        romanCache.deleteRecursively()
+        synchronized(cacheLock) {
+            diskCache.deleteRecursively()
+            romanCache.deleteRecursively()
+            pruneTimes.clear()
+        }
     }
 
     private fun enabledOrder(): List<String> = policy().let { p ->
@@ -393,7 +396,7 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
     }
 
     fun forgetRomanization(title: String, artist: String) {
-        File(romanCache, cacheKey(title, artist) + ".json").delete()
+        synchronized(cacheLock) { android.util.AtomicFile(File(romanCache, cacheKey(title, artist) + ".json")).delete() }
     }
 
     private data class StoredRoman(val expiresAt: Long, val lines: List<String>?)

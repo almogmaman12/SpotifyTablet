@@ -8,6 +8,7 @@ import com.almog.spotifytablet.lyrics.model.LyricTrack
 import com.almog.spotifytablet.lyrics.model.withSynthesizedWordSync
 import com.almog.spotifytablet.lyrics.repository.LyricsRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -124,6 +125,7 @@ class LyricsViewModel(
 
     private var currentFetchJob: Job? = null
     private var currentSongKey: String = ""
+    private var fetchGeneration = 0L
 
     fun setAnimationEnabled(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(isAnimationEnabled = enabled)
@@ -221,11 +223,12 @@ class LyricsViewModel(
         jellyfinApiKey: String = ""
     ) {
         val songKey = "$artist|$title|$trackId"
-        if (songKey == currentSongKey && _uiState.value.track != null) {
+        if (songKey == currentSongKey && (currentFetchJob?.isActive == true || _uiState.value.track != null)) {
             return
         }
 
         currentSongKey = songKey
+        val generation = ++fetchGeneration
         currentFetchJob?.cancel()
 
         if (artist.isBlank() || title.isBlank()) {
@@ -251,12 +254,13 @@ class LyricsViewModel(
                         // A slower source finished with better lyrics (e.g. word-synced): swap them in
                         // while the same song is still showing.
                         viewModelScope.launch {
-                            if (currentSongKey == songKey) {
+                            if (currentSongKey == songKey && fetchGeneration == generation) {
                                 _uiState.value = _uiState.value.copy(track = better.withSynthesizedWordSync())
                             }
                         }
                     }
                 )
+                if (fetchGeneration != generation) return@launch
                 val displayTrack = track?.withSynthesizedWordSync()
                 if (displayTrack != null) {
                     val preview = displayTrack.lines.take(3).joinToString(" / ") { it.rawText }
@@ -270,7 +274,10 @@ class LyricsViewModel(
                     isLoading = false
                 )
                 updatePosition(_uiState.value.currentPositionMs)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
+                if (fetchGeneration != generation) return@launch
                 DebugLog.e(TAG, "Error loading lyrics: ${e.message}")
                 _uiState.value = _uiState.value.copy(
                     track = null,
@@ -297,6 +304,8 @@ class LyricsViewModel(
             prefetchLock.withLock {
                 try {
                     repository.preloadUpcomingLyrics(artist, title, album, isrc, durationMs, trackId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (_: Exception) {}
             }
         }
@@ -306,6 +315,7 @@ class LyricsViewModel(
 
     fun clearLyrics() {
         currentSongKey = ""
+        fetchGeneration++
         currentFetchJob?.cancel()
         _uiState.value = _uiState.value.copy(
             track = null,

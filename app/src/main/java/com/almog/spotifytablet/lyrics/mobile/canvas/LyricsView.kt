@@ -109,6 +109,7 @@ fun LyricsView(
     maskScale: Float = 1f,
     translation: TranslationPresentation? = null,
     romanizationMode: RomanizationMode = RomanizationMode.Replace,
+    playbackRevision: Any? = null,
 ) {
     val textMeasurer = rememberTextMeasurer()
     // What is on screen: lines and their layouts, swapped together once new layouts are measured.
@@ -175,6 +176,7 @@ fun LyricsView(
     var trailNow by remember(shownId) { mutableLongStateOf(0L) }
     // Wakes a resting frame loop at once (a drag or tap), rather than at its next look.
     val wake = remember(shownId) { Channel<Unit>(Channel.CONFLATED) }
+    LaunchedEffect(wake, isPlaying, playbackRevision, config, lineLayouts) { wake.trySend(Unit) }
     val context = LocalContext.current
     val haptics by rememberUpdatedState(LocalHapticFeedback.current)
 

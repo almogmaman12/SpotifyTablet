@@ -25,6 +25,7 @@ public final class PowerSettings {
     /** 0 normal, 1 hot or Battery Saver (30 fps cap), 2 very hot (24 fps cap). */
     public static int coolDownLevel() { return coolDownLevel; }
     private static Object thermalListener;
+    private static android.content.BroadcastReceiver powerSaveReceiver;
     public static volatile boolean noBackgroundBlur = false;
     public static volatile boolean slowPolling = false;
     public static volatile boolean dimClock = false;
@@ -57,6 +58,16 @@ public final class PowerSettings {
         if (pm == null) return;
         final Context app = context.getApplicationContext();
         updateCoolDown(app, pm, pm.getCurrentThermalStatus());
+        if (powerSaveReceiver == null) {
+            powerSaveReceiver = new android.content.BroadcastReceiver() {
+                @Override public void onReceive(Context c, android.content.Intent intent) {
+                    updateCoolDown(app, pm, pm.getCurrentThermalStatus());
+                }
+            };
+            try {
+                app.registerReceiver(powerSaveReceiver, new android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED));
+            } catch (Throwable ignored) { powerSaveReceiver = null; }
+        }
         if (thermalListener != null) return;
         final android.os.PowerManager.OnThermalStatusChangedListener l = status -> updateCoolDown(app, pm, status);
         thermalListener = l;
@@ -68,6 +79,11 @@ public final class PowerSettings {
     }
 
     public static synchronized void stopCoolDownWatch(Context context) {
+        if (powerSaveReceiver != null) {
+            try { context.getApplicationContext().unregisterReceiver(powerSaveReceiver); }
+            catch (Throwable ignored) { }
+            powerSaveReceiver = null;
+        }
         if (thermalListener == null) return;
         android.os.PowerManager pm = (android.os.PowerManager) context.getApplicationContext()
                 .getSystemService(Context.POWER_SERVICE);

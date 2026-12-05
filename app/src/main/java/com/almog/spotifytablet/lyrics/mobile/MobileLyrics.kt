@@ -242,6 +242,7 @@ fun MobileLyricsContent(
                 modifier = Modifier.fillMaxSize(),
                 lyricsType = shown.type,
                 isPlaying = anchor.isPlaying,
+                playbackRevision = anchor,
                 focusAnchorFraction = 0.4f,
                 fontSizeScale = fontScale,
                 romanize = romanize,

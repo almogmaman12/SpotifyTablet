@@ -210,6 +210,8 @@ class LyricsAnimator(
      * springs are dropped then. Otherwise an upcoming line kept its old letter states and drew
      * only the first letter or two of a held word until the line became active.
      */
+    private var staticFor: List<Line>? = null
+    private var staticStates: List<LineAnimState> = emptyList()
     private var cachedFor: List<Line>? = null
     private var cachedRomanizationFor: List<Line>? = null
 
@@ -218,6 +220,8 @@ class LyricsAnimator(
     private var blurAmounts = FloatArray(0)
 
     fun reset() {
+        staticFor = null
+        staticStates = emptyList()
         wordSpringsMap.clear()
         letterSpringsMap.clear()
         dotSpringsMap.clear()
@@ -252,14 +256,19 @@ class LyricsAnimator(
 
         // Static lyrics have no timing: full-white, no animation (reference Static mode).
         if (lyricsType == LyricsType.Static) {
-            return lines.map {
+            if (staticFor === lines) return staticStates
+            staticFor = lines
+            staticStates = lines.map {
                 LineAnimState(
                     opacity = 1f, blur = 0f, scale = 1f, isActive = false,
                     wordStates = emptyList(), isBackground = false, isSongwriter = false,
                     state = ElementState.NotSung,
                 )
             }
+            return staticStates
         }
+        staticFor = null
+        staticStates = emptyList()
 
         if (lines !== cachedFor || romanizationLines !== cachedRomanizationFor) {
             cachedFor = lines
