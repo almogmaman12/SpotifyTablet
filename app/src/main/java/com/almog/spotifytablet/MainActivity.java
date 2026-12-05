@@ -102,6 +102,12 @@ public class MainActivity extends AppCompatActivity {
                 t.setDaemon(true);
                 return t;
             });
+    private final java.util.concurrent.ExecutorService activityIo =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "dashboard-io");
+                t.setDaemon(true);
+                return t;
+            });
     private String lastSongIdentity = "";
     private String lastBrowserArtworkUrl = "";
     private boolean browserArtWasData;
@@ -348,7 +354,7 @@ public class MainActivity extends AppCompatActivity {
         lyricsViewModel = new androidx.lifecycle.ViewModelProvider(this).get(com.almog.spotifytablet.lyrics.viewmodel.LyricsViewModel.class);
         initViews();
 
-        java.util.concurrent.Executors.newSingleThreadExecutor().execute(() -> {
+        activityIo.execute(() -> {
             SharedPreferences prefs = getSharedPreferences("SpotifyPrefs", MODE_PRIVATE);
             currentVolume = prefs.getInt("last_volume", 50);
             isSpotifyUpdateEnabled = prefs.getBoolean("spotify_updates_enabled", true);
@@ -359,6 +365,7 @@ public class MainActivity extends AppCompatActivity {
             jellyfinTargetUserName = prefs.getString(Constants.PREF_KEY_JELLYFIN_TARGET_USER, Constants.DEFAULT_JELLYFIN_TARGET_USER);
 
             runOnUiThread(() -> {
+                if (isDestroyed()) return;
                 if (accessToken != null) TokenProvider.setToken(accessToken);
                 syncToggleUI();
                 updateVolumeUI();
@@ -1038,6 +1045,8 @@ private void fetchJellyfinVolume() {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        MemoryLog.setRestartHook(null);
+        activityIo.shutdownNow();
         AppStatus.stopNetworkWatch(this);
         StatusBanner.detach();
         if (aodController != null) {
@@ -2506,7 +2515,7 @@ private void fetchJellyfinVolume() {
         if (now - lastEventFetch < 300_000L) return;
         lastEventFetch = now;
         final String pattern = ClockFormat.pattern(this);
-        java.util.concurrent.Executors.newSingleThreadExecutor().execute(() -> {
+        activityIo.execute(() -> {
             String line = GoogleCalendarClient.nextEventLine(getApplicationContext(), pattern);
             runOnUiThread(() -> {
                 if (isDestroyed() || clockEventText == null) return;

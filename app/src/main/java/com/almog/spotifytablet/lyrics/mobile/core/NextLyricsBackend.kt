@@ -26,6 +26,39 @@ import retrofit2.converter.gson.GsonConverterFactory
 /** External-playback wiring for the original player's provider boundary. */
 internal class NextLyricsBackend(context: Context, private val defaultKey: String) {
     private val diskCache = File(context.cacheDir, "lyrics")
+    private val cacheLock = Any()
+    private val pruneTimes = mutableMapOf<File, Long>()
+
+    private fun writeCached(file: File, json: String, maxAgeMs: Long, maxBytes: Long) = synchronized(cacheLock) {
+        file.parentFile?.mkdirs()
+        val atomic = android.util.AtomicFile(file)
+        val stream = atomic.startWrite()
+        try {
+            stream.write(json.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(stream)
+        } catch (error: Exception) {
+            atomic.failWrite(stream)
+            throw error
+        }
+        val directory = file.parentFile ?: return@synchronized
+        val now = System.currentTimeMillis()
+        if (now - (pruneTimes[directory] ?: 0L) < 3_600_000L) return@synchronized
+        pruneTimes[directory] = now
+        val entries = directory.listFiles()?.filter { it.isFile && it.extension == "json" }.orEmpty()
+        val live = entries.filter { entry ->
+            if (now - entry.lastModified() > maxAgeMs) { entry.delete(); false } else true
+        }.sortedBy { it.lastModified() }
+        var total = live.sumOf { it.length() }
+        for (entry in live) {
+            if (total <= maxBytes) break
+            val size = entry.length()
+            if (entry.delete()) total -= size
+        }
+    }
+
+    private fun readCached(file: File): String = synchronized(cacheLock) {
+        android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8)
+    }
     private val preferences = context.getSharedPreferences("lyrics_sources", Context.MODE_PRIVATE)
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -85,7 +118,7 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
      * was picked under, since another order could pick differently.
      */
     fun cachedResolution(request: LyricsLookupRequest): CachedPick? {
-        val stored = runCatching { gson.fromJson(cacheFile(request).readText(), StoredPick::class.java) }.getOrNull()
+        val stored = runCatching { gson.fromJson(readCached(cacheFile(request)), StoredPick::class.java) }.getOrNull()
             ?: return null
         if (stored.version != CACHE_VERSION || stored.expiresAt < System.currentTimeMillis() || stored.order != enabledOrder()) return null
         val attempts = stored.attempts.orEmpty().mapNotNull(StoredAttempt::restore)
@@ -113,7 +146,7 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
             attempts = resolution.attempts.map(StoredAttempt::of),
             settled = isSettled(request, resolution),
         )
-        runCatching { diskCache.mkdirs(); cacheFile(request).writeText(gson.toJson(stored)) }
+        runCatching { writeCached(cacheFile(request), gson.toJson(stored), CACHE_DAYS * 86_400_000L, 32L * 1024 * 1024) }
     }
 
     fun forget(request: LyricsLookupRequest) {
@@ -348,14 +381,13 @@ internal class NextLyricsBackend(context: Context, private val defaultKey: Strin
      */
     suspend fun humanRomanization(title: String, artist: String): List<String>? {
         val file = File(romanCache, cacheKey(title, artist) + ".json")
-        runCatching { gson.fromJson(file.readText(), StoredRoman::class.java) }.getOrNull()
+        runCatching { gson.fromJson(readCached(file), StoredRoman::class.java) }.getOrNull()
             ?.takeIf { it.expiresAt > System.currentTimeMillis() }
             ?.let { return it.lines }
         val lines = geniusRomanization.find(title, artist)
         val keep = TimeUnit.DAYS.toMillis(if (lines != null) 7 else 1)
         runCatching {
-            romanCache.mkdirs()
-            file.writeText(gson.toJson(StoredRoman(System.currentTimeMillis() + keep, lines)))
+            writeCached(file, gson.toJson(StoredRoman(System.currentTimeMillis() + keep, lines)), 7 * 86_400_000L, 8L * 1024 * 1024)
         }
         return lines
     }

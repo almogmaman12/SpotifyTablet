@@ -51,6 +51,9 @@ public final class BrowserMedia {
     private static volatile State latest;
     private static final ConcurrentLinkedQueue<JSONObject> commands = new ConcurrentLinkedQueue<>();
     private static volatile ServerSocket server;
+    private static java.util.concurrent.ThreadPoolExecutor connections;
+    private static final java.util.Set<Socket> openSockets =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static volatile Runnable onChange;
     private static volatile String token = "";
 
@@ -142,14 +145,35 @@ public final class BrowserMedia {
             DebugLog.e("BrowserMedia", "Could not listen on " + PORT + ": " + e.getMessage());
             return;
         }
+        final java.util.concurrent.ThreadPoolExecutor workers =
+                new java.util.concurrent.ThreadPoolExecutor(0, 12, 30L,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.SynchronousQueue<>(), task -> {
+                    Thread thread = new Thread(task, "browser-media-conn");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        connections = workers;
         server = ss;
         Thread t = new Thread(() -> {
             while (!ss.isClosed()) {
                 try {
                     final Socket c = ss.accept();
-                    Thread h = new Thread(() -> handle(c), "browser-media-conn");
-                    h.setDaemon(true);
-                    h.start();
+                    synchronized (BrowserMedia.class) {
+                        if (server != ss) {
+                            try { c.close(); } catch (IOException ignored) { }
+                            break;
+                        }
+                        openSockets.add(c);
+                        try {
+                            workers.execute(() -> {
+                                try { handle(c); } finally { openSockets.remove(c); }
+                            });
+                        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                            openSockets.remove(c);
+                            try { c.close(); } catch (IOException ignoredClose) { }
+                        }
+                    }
                 } catch (IOException e) {
                     break;
                 }
@@ -165,6 +189,13 @@ public final class BrowserMedia {
         latest = null;
         commands.clear();
         if (ss != null) try { ss.close(); } catch (IOException ignored) { }
+        for (Socket socket : openSockets) {
+            try { socket.close(); } catch (IOException ignored) { }
+        }
+        openSockets.clear();
+        if (connections != null) connections.shutdownNow();
+        connections = null;
+        onChange = null;
     }
 
     // ---------------------------------------------------------------- HTTP

@@ -130,7 +130,7 @@ internal fun DrawScope.drawWipeText(
  * with emoji draw their glyphs into a layer and keep only the brush where they cover (SrcIn).
  */
 private fun DrawScope.drawGradientText(layoutResult: TextLayoutResult, brush: Brush, topLeft: Offset) {
-    if (!layoutResult.layoutInput.text.text.hasEmoji()) {
+    if (!cachedHasEmoji(layoutResult.layoutInput.text.text)) {
         drawText(layoutResult, brush = brush, shadow = Shadow.None, topLeft = topLeft)
         return
     }
@@ -147,6 +147,10 @@ private fun DrawScope.drawGradientText(layoutResult: TextLayoutResult, brush: Br
 }
 
 /** True if [this] has a pictographic (colour-emoji) character. */
+private val emojiCache = android.util.LruCache<String, Boolean>(512)
+private fun cachedHasEmoji(text: String): Boolean =
+    emojiCache.get(text) ?: text.hasEmoji().also { emojiCache.put(text, it) }
+
 internal fun String.hasEmoji(): Boolean {
     var i = 0
     while (i < length) {

@@ -30,7 +30,16 @@ public final class MemoryLog {
     private static long lastGuard;
     private static int ticks;
     private static boolean started;
-    private static Context appContext;
+    private static volatile Context appContext;
+    private static final java.util.concurrent.ScheduledExecutorService WORKER =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(task -> {
+                Thread t = new Thread(task, "memory-diagnostics");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final java.util.concurrent.atomic.AtomicBoolean cleaning =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private static int diskLines = -1;
 
     // The old deaths came when the total climbed about 4 MB a minute up to 200-240 MB. Since the fixes the total is flat
     // for hours (about 185-190 MB with 600 MB of the tablet free), so a fixed mark near 185 only restarted a healthy app
@@ -69,10 +78,10 @@ public final class MemoryLog {
     public static void note(String text) {
         Context app = appContext;
         if (app == null) return;
-        try {
-            write(app, new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date()) + "  " + text);
-        } catch (Throwable ignored) {
-        }
+        final String line = new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date()) + "  " + text;
+        WORKER.execute(() -> {
+            try { write(app, line); } catch (Throwable ignored) { }
+        });
     }
 
     // Lyrics drawing creates thousands of small native objects a minute (a gradient shader per lit word, per frame).
@@ -86,10 +95,8 @@ public final class MemoryLog {
         started = true;
         final Context app = context.getApplicationContext();
         appContext = app;
-        final Handler handler = new Handler(Looper.getMainLooper());
         final SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.US);
-        handler.post(new Runnable() {
-            @Override public void run() {
+        WORKER.scheduleWithFixedDelay(() -> {
                 try {
                     ticks++;
                     String note = guard(app, fmt);
@@ -97,9 +104,7 @@ public final class MemoryLog {
                 } catch (Throwable ignored) {
                     // Logging must never be the problem.
                 }
-                handler.postDelayed(this, EVERY_MS);
-            }
-        });
+        }, 0, EVERY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -146,10 +151,10 @@ public final class MemoryLog {
         if ((!nativeHigh && !appTight && !systemTight) || now - lastGuard < GUARD_COOLDOWN_MS) return "";
         lastGuard = now;
         if (appTight || systemTight) {
-            try {
-                com.bumptech.glide.Glide.get(app).clearMemory();
-            } catch (Throwable ignored) {
-            }
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try { com.bumptech.glide.Glide.get(app).clearMemory(); }
+                catch (Throwable ignored) { }
+            });
             com.almog.spotifytablet.lyrics.repository.LyricsRepository.trimMemory();
         }
         cleanUp(app, fmt); // the collection itself, which notes native memory before and after in the log
@@ -158,18 +163,21 @@ public final class MemoryLog {
 
     /** Runs a garbage collection on a background thread and notes the native memory before and after. */
     public static void cleanUp(final Context app, final SimpleDateFormat fmt) {
-        final long before = Debug.getNativeHeapAllocatedSize() >> 20;
-        Thread t = new Thread(() -> {
+        if (!cleaning.compareAndSet(false, true)) return;
+        WORKER.execute(() -> {
+            final long before = Debug.getNativeHeapAllocatedSize() >> 20;
             try {
                 Runtime.getRuntime().gc();
-                Thread.sleep(1500); // the native objects are released just after the collection
-                long after = Debug.getNativeHeapAllocatedSize() >> 20;
-                write(app, fmt.format(new Date()) + "  cleanup: native " + before + " MB -> " + after + " MB");
-            } catch (Throwable ignored) {
-            }
-        }, "memory-cleanup");
-        t.setDaemon(true);
-        t.start();
+                WORKER.schedule(() -> {
+                    try {
+                        long after = Debug.getNativeHeapAllocatedSize() >> 20;
+                        String stamp = new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date());
+                        write(app, stamp + "  cleanup: native " + before + " MB -> " + after + " MB");
+                    } catch (Throwable ignored) {
+                    } finally { cleaning.set(false); }
+                }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) { cleaning.set(false); }
+        });
     }
 
     /** For when Android says memory is short. */
@@ -219,13 +227,29 @@ public final class MemoryLog {
     }
 
     private static synchronized void write(Context app, String line) throws Exception {
-        List<String> lines = readLines(app);
-        lines.add(line);
-        while (lines.size() > KEEP) lines.remove(0);
-        StringBuilder sb = new StringBuilder();
-        for (String l : lines) sb.append(l).append('\n');
-        try (FileOutputStream out = new FileOutputStream(new File(app.getFilesDir(), FILE))) {
-            out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        if (diskLines < 0) diskLines = readLines(app).size();
+        File file = new File(app.getFilesDir(), FILE);
+        if (diskLines >= KEEP * 2) {
+            List<String> lines = readLines(app);
+            lines.add(line);
+            StringBuilder sb = new StringBuilder();
+            for (int i = Math.max(0, lines.size() - KEEP); i < lines.size(); i++)
+                sb.append(lines.get(i)).append('\n');
+            android.util.AtomicFile atomic = new android.util.AtomicFile(file);
+            FileOutputStream out = atomic.startWrite();
+            try {
+                out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                atomic.finishWrite(out);
+                diskLines = Math.min(KEEP, lines.size());
+            } catch (Exception e) {
+                atomic.failWrite(out);
+                throw e;
+            }
+        } else {
+            try (FileOutputStream out = new FileOutputStream(file, true)) {
+                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                diskLines++;
+            }
         }
     }
 
@@ -247,7 +271,7 @@ public final class MemoryLog {
         List<String> lines = readLines(context.getApplicationContext());
         if (lines.isEmpty()) return "Nothing yet. A line is added every minute while the app runs.";
         StringBuilder sb = new StringBuilder();
-        for (int i = Math.max(0, lines.size() - count); i < lines.size(); i++) sb.append(lines.get(i)).append('\n');
+        for (int i = Math.max(0, lines.size() - Math.min(count, KEEP)); i < lines.size(); i++) sb.append(lines.get(i)).append('\n');
         return sb.toString();
     }
 }

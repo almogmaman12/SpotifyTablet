@@ -116,7 +116,12 @@ fun LyricsView(
     // arriving) replaces them in one frame instead of blanking the view while it measures.
     var measuredShown by remember { mutableStateOf<ShownLyrics?>(null) }
     val letterConfig = config.copy(wordMotionBoost = 1f, scroll = ScrollConfig())
-    val measuredCache = remember(lines) { HashMap<MeasureKey, MeasuredLyrics>() }
+    val measuredCache = remember(lines) {
+        object : LinkedHashMap<MeasureKey, MeasuredLyrics>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MeasureKey, MeasuredLyrics>?): Boolean =
+                size > 4
+        }
+    }
     var measuredWidth by remember { mutableFloatStateOf(0f) }
     // The font and the translation-line size both change how lines measure, so both key the cache.
     val fontKey = LyricsLayoutCalculator.fontKey + "|" + LyricsLayoutCalculator.noteScalePct
