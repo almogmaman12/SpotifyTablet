@@ -227,13 +227,14 @@ public class MainActivity extends AppCompatActivity {
     private int momentHoldMs = 1900;
     private int panelStrengthPct = 8;
     private int posterWidthPct = 55;
-    private final PeriodicUiTask visualTick = new PeriodicUiTask(handler, 500, () -> {
+    private final PeriodicUiTask visualTick = new PeriodicUiTask(handler, 500, this::runVisualTick);
+    private void runVisualTick() {
         updateChorusGlow();
         syncCoverDrift();
         updateColorJourney();
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastLockCheck > 20_000L) { lastLockCheck = now; holdScreenOn(); }
-    });
+    }
     private android.widget.ImageView coverReflection;
     private View songMoment;
     private TextView songMomentTitle, songMomentArtist;
