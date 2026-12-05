@@ -152,6 +152,8 @@ fun LyricsView(
     val isStatic = lyricsType == LyricsType.Static
     val staticUpdated by rememberUpdatedState(isStatic)
     val explicitPlaybackEvents by rememberUpdatedState(playbackRevision != null)
+    val renderingEnabled = com.almog.spotifytablet.lyrics.bridge.LocalLyricsRenderingEnabled.current
+    val renderingEnabledUpdated by rememberUpdatedState(renderingEnabled)
 
     // Keep the latest time provider without recomposing on every position tick: the frame loop
     // invokes it off-composition (inside withFrameNanos), so the changing clock never re-runs this
@@ -178,7 +180,7 @@ fun LyricsView(
     var trailNow by remember(shownId) { mutableLongStateOf(0L) }
     // Wakes a resting frame loop at once (a drag or tap), rather than at its next look.
     val wake = remember(shownId) { Channel<Unit>(Channel.CONFLATED) }
-    LaunchedEffect(wake, isPlaying, playbackRevision, config, lineLayouts) { wake.trySend(Unit) }
+    LaunchedEffect(wake, isPlaying, playbackRevision, config, lineLayouts, renderingEnabled) { wake.trySend(Unit) }
     val context = LocalContext.current
     val haptics by rememberUpdatedState(LocalHapticFeedback.current)
 
@@ -300,6 +302,11 @@ fun LyricsView(
             var stillFrames = 0
             var lastLayouts: List<LineLayout>? = null
             while (true) {
+                if (!renderingEnabledUpdated) {
+                    wake.receive()
+                    stillFrames = 0
+                    continue
+                }
                 if (stillFrames >= REST_AFTER_STILL_FRAMES) {
                     // Explicit playback revisions wake the loop on seeks and play/pause. Keep
                     // the timed fallback for legacy callers, custom frame hooks and manual
@@ -314,6 +321,7 @@ fun LyricsView(
                     }
                 }
                 withFrameNanos { frameTimeNanos ->
+                    if (!renderingEnabledUpdated) return@withFrameNanos
                     // Cap at ~70 fps: on 90/120 Hz tablets every extra frame is a full animator +
                     // canvas pass for no visible gain. Skipped frames keep lastFrameTimeNanos, so
                     // the springs still integrate over the full elapsed time.

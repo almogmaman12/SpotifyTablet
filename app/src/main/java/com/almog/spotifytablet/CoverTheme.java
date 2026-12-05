@@ -15,9 +15,31 @@ public final class CoverTheme {
 
     private CoverTheme() {}
 
+    // The same cover can be presented again by Spotify, the browser or a repeated track.
+    // Compare actual pixels, never just a URL, so a changed image cannot reuse old colors.
+    private static int[] lastPixels, lastColors;
+    private static int lastWidth, lastHeight;
+    private static boolean cached;
+
     /** [0] main accent, [1] a second, softer color (glow and the clock), [2] the second singer's color. Null if nothing usable was found. */
-    public static int[] extract(Bitmap cover) {
+    public static synchronized int[] extract(Bitmap cover) {
         if (cover == null || cover.isRecycled()) return null;
+        int w = cover.getWidth(), h = cover.getHeight();
+        if ((long) w * h > 65536) return calculate(cover);
+        int[] pixels = new int[w * h];
+        cover.getPixels(pixels, 0, w, 0, 0, w, h);
+        if (cached && lastWidth == w && lastHeight == h && java.util.Arrays.equals(lastPixels, pixels))
+            return lastColors == null ? null : lastColors.clone();
+        int[] colors = calculate(cover);
+        lastWidth = w;
+        lastHeight = h;
+        lastPixels = pixels;
+        lastColors = colors == null ? null : colors.clone();
+        cached = true;
+        return colors;
+    }
+
+    private static int[] calculate(Bitmap cover) {
         Palette p = Palette.from(cover).maximumColorCount(12).generate();
         int main = pick(p.getVibrantSwatch(),
                 p.getLightVibrantSwatch(), p.getDominantSwatch(), p.getMutedSwatch());

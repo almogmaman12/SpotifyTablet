@@ -722,6 +722,13 @@ private void fetchJellyfinVolume() {
         boolean oldStyle = SettingsActivity.STYLE_OLD.equals(currentHomeStyle);
         com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setActive(lyricsComposeView, oldStyle);
         com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setActive(newLyricsComposeView, !oldStyle);
+        syncLyricsRendering();
+    }
+
+    private void syncLyricsRendering() {
+        boolean enabled = !pollingSuspended && (clockOverlay == null || clockOverlay.getVisibility() != View.VISIBLE);
+        com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setRenderingEnabled(lyricsComposeView, enabled);
+        com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setRenderingEnabled(newLyricsComposeView, enabled);
     }
 
     private void openSettings() {
@@ -1028,6 +1035,7 @@ private void fetchJellyfinVolume() {
         // Polling was suspended in onStop (battery); resume it now that we are visible again.
         if (pollingSuspended) {
             pollingSuspended = false;
+            syncLyricsRendering();
             handler.post(weatherUpdater);
             handler.removeCallbacks(songUpdater);
             handler.post(songUpdater);
@@ -1041,6 +1049,7 @@ private void fetchJellyfinVolume() {
         // Screen off / app hidden: nobody sees the result, so stop polling the servers.
         handler.removeCallbacks(songUpdater);
         pollingSuspended = true;
+        syncLyricsRendering();
         handler.removeCallbacks(weatherUpdater);
         if (lyricsViewModel != null) lyricsViewModel.retainPrefetchTracks(java.util.Collections.emptySet());
         synchronized (prefetchedTrackIds) { prefetchedTrackIds.clear(); }
@@ -1050,6 +1059,7 @@ private void fetchJellyfinVolume() {
     protected void onDestroy() {
         super.onDestroy();
         MemoryLog.setRestartHook(null);
+        com.almog.spotifytablet.lyrics.bridge.LyricsComposeBridge.setNoLyricsListener(null);
         activityIo.shutdownNow();
         AppStatus.stopNetworkWatch(this);
         StatusBanner.detach();
@@ -2403,6 +2413,7 @@ private void fetchJellyfinVolume() {
             if (!visibilityChanged) return;
 
             clockOverlay.setVisibility(targetVisibility);
+            syncLyricsRendering();
             applyClockBrightness();
             updatePollBackoff();
             if (show) updateHoliday();

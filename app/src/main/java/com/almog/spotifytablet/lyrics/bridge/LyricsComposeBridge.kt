@@ -1,6 +1,8 @@
 package com.almog.spotifytablet.lyrics.bridge
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -12,6 +14,9 @@ import com.almog.spotifytablet.lyrics.viewmodel.LyricsViewModel
 /**
  * Clean Java-to-Kotlin/Compose interop bridge for initializing and interacting with ComposeView.
  */
+/** The opaque clock or a stopped activity can suspend the mobile frame loop without disposing lyrics. */
+internal val LocalLyricsRenderingEnabled = compositionLocalOf { true }
+
 object LyricsComposeBridge {
 
     // Per-view "is this layout the visible one" flag. The home screen holds two lyrics views (old
@@ -20,6 +25,14 @@ object LyricsComposeBridge {
     private val active = java.util.WeakHashMap<ComposeView, androidx.compose.runtime.MutableState<Boolean>>()
 
     private fun flag(view: ComposeView) = active.getOrPut(view) { mutableStateOf(true) }
+    private val rendering = java.util.WeakHashMap<ComposeView, androidx.compose.runtime.MutableState<Boolean>>()
+    private fun renderingFlag(view: ComposeView) = rendering.getOrPut(view) { mutableStateOf(true) }
+
+    @JvmStatic
+    fun setRenderingEnabled(composeView: ComposeView?, enabled: Boolean) {
+        if (composeView == null) return
+        renderingFlag(composeView).value = enabled
+    }
 
     @JvmStatic
     fun setActive(composeView: ComposeView?, isActive: Boolean) {
@@ -63,17 +76,20 @@ object LyricsComposeBridge {
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
         val isActive = flag(composeView)
+        val renderingEnabled = renderingFlag(composeView)
         composeView.setContent {
             if (isActive.value) {
                 val ui by viewModel.uiState.collectAsStateWithLifecycle()
                 val noLyrics = !ui.isLoading && (ui.track == null || ui.track?.lines.isNullOrEmpty())
                 LaunchedEffect(noLyrics) { noLyricsListener?.onNoLyricsChanged(noLyrics) }
-                LyricsView(
-                    viewModel = viewModel,
-                    onLineClicked = { pos ->
-                        onSeekListener?.onSeekRequested(pos)
-                    }
-                )
+                CompositionLocalProvider(LocalLyricsRenderingEnabled provides renderingEnabled.value) {
+                    LyricsView(
+                        viewModel = viewModel,
+                        onLineClicked = { pos ->
+                            onSeekListener?.onSeekRequested(pos)
+                        }
+                    )
+                }
             }
         }
     }

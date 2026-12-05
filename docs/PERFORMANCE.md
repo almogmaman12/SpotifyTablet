@@ -21,3 +21,10 @@ Use the same physical tablet, release configuration, brightness, refresh rate, f
 No reproducible differences in static screenshots under matching conditions, no loss of existing animations or features, no increase in dropped frames, stable memory after warm-up, no extra process restarts, and stable thread counts. Retain the memory restart safety net until long-run data establishes that it is unnecessary.
 
 Do not report measured gains until these checks actually run on representative hardware. The GitHub workflow verifies builds, JVM tests, APK size and resource parity; it cannot establish runtime pixel parity or 24-hour endurance.
+
+
+## Device collection script
+
+Run `python tools/device_performance.py collect --out results/baseline --seconds 86400 --interval 300` on a computer connected to the target tablet with ADB. Repeat with the optimized APK into a different directory. It collects process memory, frame statistics, thermal state, battery state, PID (and screenshots only if you pass `--screenshot`), but does not install anything, reset the device, change settings or upload results. Use `python tools/device_performance.py compare baseline.png optimized.png` to compare fixed screenshots by decoded pixels (requires Pillow). Capture at the exact same static playback state; differences in clock or other live data are not rendering regressions. Results remain local.
+
+The new performance policy sleeps the mobile animation loop while hidden under the opaque AOD clock or stopped; legacy web/native rendering paths retain their original behavior. Routine GC is pressure-triggered; the emergency memory guard remains enabled. Provider lookups share exact matching in-flight requests and limit concurrency to eight per source manager; enabled providers and ranking are unchanged. Thermal/memory pressure may limit queue prefetch to one track. The experimental minified release remains opt-in until validated on hardware.
