@@ -31,3 +31,15 @@
 -keep class com.almog.spotifytablet.lyrics.web.SpicyJsBridge { *; }
 # Preserve dictionary classes loaded indirectly by Kuromoji.
 -keep class com.atilika.kuromoji.** { *; }
+
+# OkHttp detects these optional JVM TLS implementations reflectively. Android uses its
+# platform TLS stack; none of these providers is installed or selected by this app.
+-dontwarn org.bouncycastle.jsse.BCSSLParameters
+-dontwarn org.bouncycastle.jsse.BCSSLSocket
+-dontwarn org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+-dontwarn org.conscrypt.Conscrypt
+-dontwarn org.conscrypt.Conscrypt$Version
+-dontwarn org.conscrypt.ConscryptHostnameVerifier
+-dontwarn org.openjsse.javax.net.ssl.SSLParameters
+-dontwarn org.openjsse.javax.net.ssl.SSLSocket
+-dontwarn org.openjsse.net.ssl.OpenJSSE
