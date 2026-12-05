@@ -214,7 +214,7 @@ fun LyricsView(
         val footerLayouts = remember(footerLines, creditBaseSp, footerSlot.widthPx, canvasWidth, fontKey) {
             measureFooterRows(footerLines, textMeasurer, creditBaseSp, density.density, footerSlot.widthPx)
         }
-        val footerHeight = footerLayouts.sumOf { (it.marginTop + it.height).toDouble() }.toFloat()
+        val footerHeight = remember(footerLayouts) { footerLayouts.sumOf { (it.marginTop + it.height).toDouble() }.toFloat() }
         val footerHeightUpdated by rememberUpdatedState(footerHeight)
         LaunchedEffect(footerHeight, wake) { wake.trySend(Unit) }
         val avatars = rememberFooterAvatars(footerLines)
@@ -301,6 +301,9 @@ fun LyricsView(
             var settledYScratch = FloatArray(0)
             var stillFrames = 0
             var lastLayouts: List<LineLayout>? = null
+            var slotLayouts: List<LineLayout>? = null
+            var slotGap = Float.NaN
+            var lineSlots = FloatArray(0)
             while (true) {
                 if (!renderingEnabledUpdated) {
                     wake.receive()
@@ -376,12 +379,17 @@ fun LyricsView(
                         // The room a folded background line gives back: what's left between the line
                         // above and the next one, past the usual gap (background lines sit tight
                         // under their lead, without one of their own).
-                        fun slotOf(i: Int): Float {
-                            val layout = currentLayouts[i]
-                            val next = currentLayouts.getOrNull(i + 1)?.yOffset ?: (layout.yOffset + layout.height + lineGapUpdated)
-                            val above = currentLayouts.getOrNull(i - 1)?.let { it.yOffset + it.height + lineGapUpdated } ?: layout.yOffset
-                            return (next - above).coerceAtLeast(0f)
+                        if (slotLayouts !== currentLayouts || slotGap != lineGapUpdated) {
+                            slotLayouts = currentLayouts
+                            slotGap = lineGapUpdated
+                            lineSlots = FloatArray(currentLayouts.size) { i ->
+                                val layout = currentLayouts[i]
+                                val next = currentLayouts.getOrNull(i + 1)?.yOffset ?: (layout.yOffset + layout.height + slotGap)
+                                val above = currentLayouts.getOrNull(i - 1)?.let { it.yOffset + it.height + slotGap } ?: layout.yOffset
+                                (next - above).coerceAtLeast(0f)
+                            }
                         }
+                        fun slotOf(i: Int): Float = lineSlots[i]
                         for (i in currentLayouts.indices) {
                             val layout = currentLayouts[i]
                             val state = animStates.getOrNull(i)

@@ -1572,49 +1572,13 @@ private void fetchJellyfinVolume() {
 
                 if (response.isSuccessful() && responseData != null) {
                     try {
-                        JSONObject json = new JSONObject(responseData);
-                        JSONObject current = json.getJSONObject("current");
-
-                        double temp = current.getDouble("temp_c");
-                        JSONObject condition = current.getJSONObject("condition");
-                        String desc = condition.getString("text");
-
-                        switch (desc.toLowerCase(Locale.ROOT)) {
-                            case "clear":
-                            case "sunny":
-                                desc = "בהיר";
-                                break;
-                            case "partly cloudy":
-                            case "partlycloudy":
-                                desc = "חלקית מעונן";
-                                break;
-                            case "cloudy":
-                                desc = "מעונן";
-                                break;
-                            case "mist":
-                                desc = "ערפל";
-                                break;
-                            case "rain":
-                                desc = "גשם";
-                                break;
-                            case "snow":
-                                desc = "שלג";
-                                break;
-                            default:
-                                // leave as is for unknown conditions
-                                break;
-                        }
-
-                        String iconUrl = "https:" + condition.getString("icon");
-
-                        // FIX: Create an effectively final copy of the translated text for the lambda
-                        final String finalDesc = desc;
+                        final WeatherReading reading = WeatherReading.parse(responseData);
+                        final String iconUrl = reading.iconUrl;
 
                         runOnUiThread(() -> {
                             if (isDestroyed()) return;
-                            // Using finalDesc here fixes the compilation error
-                            String weatherString = "|   "+ finalDesc + "  •  " +Math.round(temp)  +  "°"  ;
-                            String shortWeatherString = Math.round(temp) + "°C • " + finalDesc;
+                            String weatherString = reading.longLabel();
+                            String shortWeatherString = reading.shortLabel();
                             if (weatherText != null) weatherText.setText(weatherString);
                             if (newWeatherText != null) newWeatherText.setText(shortWeatherString);
                             if (clockWeatherText != null) clockWeatherText.setText(weatherString);
@@ -1637,7 +1601,7 @@ private void fetchJellyfinVolume() {
                 }
             } finally {
             weatherInFlight.set(false);
-            if (!response.isSuccessful()) scheduleWeather(60000L);
+            if (!response.isSuccessful() || response.body() == null) scheduleWeather(60000L);
             if (response != null) response.close();
         }
     }

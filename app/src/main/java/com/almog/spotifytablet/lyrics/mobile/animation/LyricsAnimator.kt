@@ -212,6 +212,7 @@ class LyricsAnimator(
      * only the first letter or two of a held word until the line became active.
      */
     private val timelineStates = TimelineStateCache()
+    private val lineSnapshots = LineSnapshotCache()
     private var staticFor: List<Line>? = null
     private var staticStates: List<LineAnimState> = emptyList()
     private var cachedFor: List<Line>? = null
@@ -223,6 +224,7 @@ class LyricsAnimator(
 
     fun reset() {
         timelineStates.clear()
+        lineSnapshots.clear()
         staticFor = null
         staticStates = emptyList()
         wordSpringsMap.clear()
@@ -278,7 +280,8 @@ class LyricsAnimator(
             cachedFor = lines
             cachedRomanizationFor = romanizationLines
             cachedWordStates.clear()
-        settledWordStates.clear()
+            settledWordStates.clear()
+            lineSnapshots.clear()
             appleFinalStates.clear()
             wordSpringsMap.clear()
             letterSpringsMap.clear()
@@ -291,6 +294,7 @@ class LyricsAnimator(
         if (blurAmounts.size != lines.size) blurAmounts = FloatArray(lines.size)
 
         val states = timelineStates.states(lines, processedPosition)
+        lineSnapshots.prepare(lines.size)
         if (config.isAppleMusic) return animateAppleMusic(lines, states, processedPosition, deltaTime, suppressBlur, lyricsType, romanizationLines)
         // Minimal's `.LyricsContent:not(.HideLineBlur)` rules drop out while the user scrolls.
         val minimalLook = config.isMinimal && !suppressBlur
@@ -405,7 +409,7 @@ class LyricsAnimator(
             val blur = if (!config.distanceBlurEnabled || suppressBlur || isActive) 0f
                 else blurAmounts.getOrElse(lineIdx) { 0f }
 
-            LineAnimState(
+            lineSnapshots.state(lineIdx,
                 opacity = opacity,
                 blur = blur,
                 scale = lineScale,
@@ -564,7 +568,7 @@ class LyricsAnimator(
             }
 
             val folded = AppleMusicMotion.BACKGROUND_FOLDED_SCALE
-            LineAnimState(
+            lineSnapshots.state(lineIdx,
                 opacity = opacityAnim.value * (if (line.isBackground) AppleMusicMotion.backgroundAlpha(presence) else 1f),
                 blur = blur,
                 scale = if (line.isBackground) lineScale * (folded + (1f - folded) * presence) else lineScale,

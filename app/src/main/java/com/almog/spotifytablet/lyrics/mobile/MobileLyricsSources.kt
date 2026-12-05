@@ -34,19 +34,25 @@ import java.util.concurrent.atomic.AtomicReference
  * found (or the sources are not initialised), so the caller can fall back to its own sources.
  */
 object MobileLyricsSources {
-    @Volatile private var backend: NextLyricsBackend? = null
+    @Volatile private var initializedBackend: NextLyricsBackend? = null
     @Volatile private var appContext: Context? = null
 
+    // Registration is cheap: clock-only startup does not construct every provider. First lookup
+    // (already on the repository IO dispatcher) or explicit source settings creates the backend.
     @JvmStatic
     fun init(context: Context) {
         appContext = context.applicationContext
-        if (backend != null) return
-        synchronized(this) {
-            if (backend == null) {
-                backend = NextLyricsBackend(context.applicationContext, Constants.SPICY_LYRICS_API_KEY)
+    }
+
+    private val backend: NextLyricsBackend?
+        get() {
+            initializedBackend?.let { return it }
+            val app = appContext ?: return null
+            return synchronized(this) {
+                initializedBackend ?: NextLyricsBackend(app, Constants.SPICY_LYRICS_API_KEY)
+                    .also { initializedBackend = it }
             }
         }
-    }
 
     class SourceInfo(
         val id: String, val name: String, val enabled: Boolean, val note: String?,

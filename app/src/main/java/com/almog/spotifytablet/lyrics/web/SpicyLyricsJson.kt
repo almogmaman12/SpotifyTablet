@@ -16,8 +16,8 @@ object SpicyLyricsJson {
     fun isSyllableSynced(track: LyricTrack): Boolean = track.lines.any { it.isWordSynced }
 
     /**
-     * Background vocals belong to the lead line they overlap (Spicy draws them under it). A background
-     * line that overlaps nothing is promoted to a normal line so it is never dropped.
+     * Background vocals belong to the preceding lead in source order (including delayed echoes).
+     * A leading background line without a preceding group is retained as its own group.
      */
     internal fun groupBackground(lines: List<LyricLine>): List<Pair<LyricLine, List<LyricLine>>> {
         // Sources emit each lead followed by its own background lines, so attach by list order
