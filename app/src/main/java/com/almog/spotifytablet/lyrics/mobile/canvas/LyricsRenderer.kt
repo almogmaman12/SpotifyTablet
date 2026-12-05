@@ -42,6 +42,31 @@ import com.almog.spotifytablet.lyrics.mobile.animation.WordAnimState
 /** The accent tint belongs to the line being sung only; sung and coming lines stay white. */
 private fun accentOf(l: LineAnimState): Float = if (l.state == ElementState.Active) 1f else 0f
 
+// Settled karaoke fragments use identical gradients on successive frames. Cache the exact
+// shader inputs, including the text size, not a rounded approximation or a solid-color paint.
+// Moving bands are not retained: their stops change every frame and would churn the cache.
+private data class WipeBrushKey(
+    val vertical: Boolean, val extent: Float, val width: Int, val height: Int,
+    val s0: Float, val s1: Float,
+    val c0: Color, val c1: Color, val c2: Color, val c3: Color,
+)
+private val settledWipeBrushes = android.util.LruCache<WipeBrushKey, Brush>(128)
+
+private fun wipeBrush(
+    layout: TextLayoutResult, vertical: Boolean, extent: Float,
+    s0: Float, s1: Float, c0: Color, c1: Color, c2: Color, c3: Color,
+    settled: Boolean,
+): Brush {
+    fun create(): Brush = if (vertical) {
+        Brush.verticalGradient(0f to c0, s0 to c1, s1 to c2, 1f to c3, startY = 0f, endY = extent)
+    } else {
+        Brush.horizontalGradient(0f to c0, s0 to c1, s1 to c2, 1f to c3, startX = 0f, endX = extent)
+    }
+    if (!settled || cachedHasEmoji(layout.layoutInput.text.text)) return create()
+    val key = WipeBrushKey(vertical, extent, layout.size.width, layout.size.height, s0, s1, c0, c1, c2, c3)
+    return settledWipeBrushes.get(key) ?: create().also { settledWipeBrushes.put(key, it) }
+}
+
 internal fun DrawScope.drawWipeText(
     layoutResult: TextLayoutResult,
     xPos: Float,
@@ -102,14 +127,9 @@ internal fun DrawScope.drawWipeText(
     // coordinates (the canvas is translated to topLeft before the shader is applied), so the
     // gradient must span [0, w] — NOT absolute canvas x. Using absolute coords shifts the
     // band off the glyphs entirely and the clamped shader floods the word with one color.
-    val brush = Brush.horizontalGradient(
-        0f to colorAt(0f),
-        s0 to colorAt(s0),
-        s1 to colorAt(s1),
-        1f to colorAt(1f),
-        startX = 0f,
-        endX = w,
-    )
+    val brush = wipeBrush(layoutResult, false, w, s0, s1,
+        colorAt(0f), colorAt(s0), colorAt(s1), colorAt(1f),
+        localHi <= 0f || localLo >= 1f)
     if (accentStrength > 0f && LyricsTheme.contrastPct > 0) {
         // A soft dark halo behind the words being sung, so they stand out from any background colour.
         val size = with(layoutResult.layoutInput.density) { layoutResult.layoutInput.style.fontSize.toPx() }
@@ -219,14 +239,9 @@ private fun DrawScope.drawVerticalWipeText(
 
     val s0 = localLo.coerceIn(0.0001f, 0.9997f)
     val s1 = localHi.coerceIn(s0 + 0.0001f, 0.9998f)
-    val brush = Brush.verticalGradient(
-        0f to colorAt(0f),
-        s0 to colorAt(s0),
-        s1 to colorAt(s1),
-        1f to colorAt(1f),
-        startY = 0f,
-        endY = h,
-    )
+    val brush = wipeBrush(layoutResult, true, h, s0, s1,
+        colorAt(0f), colorAt(s0), colorAt(s1), colorAt(1f),
+        localHi <= 0f || localLo >= 1f)
     drawGlowThenText(layoutResult, topLeft, shadow) { drawGradientText(layoutResult, brush, topLeft) }
 }
 
