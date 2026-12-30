@@ -23,6 +23,13 @@ class DashboardNavigationTest {
             isAccessible = true
             get(dashboard)
         }
+        fun movement(name: String): Any = AodBurnInController::class.java.getDeclaredField(name).run {
+            isAccessible = true
+            get(field("aodController"))!!
+        }
+        fun pending(name: String) = (movement("handler") as Handler).hasCallbacks(movement(name) as Runnable)
+        var clockStarted = false
+        var toggleDeadline = 0L
         fun await(condition: () -> Boolean) {
             val end = SystemClock.elapsedRealtime() + 15000
             while (SystemClock.elapsedRealtime() < end) {
@@ -41,6 +48,9 @@ class DashboardNavigationTest {
                     dashboard.findViewById<View>(R.id.btnSettingsAOD).isShown
             }
             inst.runOnMainSync {
+                clockStarted = movement("isClockActive") as Boolean
+                toggleDeadline = movement("nextToggle") as Long
+                check(pending("toggleMover"))
                 for (id in intArrayOf(R.id.newBtnLight, R.id.btnLight, R.id.btnLightAOD, R.id.newBtnPrev,
                     R.id.newBtnNext, R.id.newBtnPlayPause, R.id.btnToggleUpdatesAOD, R.id.btnTargetAOD)) {
                     check(dashboard.findViewById<View>(id).hasOnClickListeners()) {
@@ -54,6 +64,7 @@ class DashboardNavigationTest {
                 await { field("pollingSuspended") == true && settings.hasWindowFocus() }
                 inst.runOnMainSync {
                     check(field("playerPoll") == null && field("queueFetch") == null)
+                    check(!pending("clockMover") && !pending("toggleMover"))
                     val handler = field("handler") as Handler
                     for (name in listOf("bootstrap", "progressUpdater", "songUpdater", "clockTimeUpdater",
                         "shabbatUpdater", "weatherUpdater", "volumeUpdater")) {
@@ -65,6 +76,11 @@ class DashboardNavigationTest {
                 inst.runOnMainSync {
                     check(dashboard.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
                     check(dashboard.findViewById<View>(R.id.clockOverlay).isShown)
+                    check(pending("clockMover") == clockStarted)
+                    check(pending("toggleMover"))
+                    if (SystemClock.uptimeMillis() < toggleDeadline) {
+                        check(movement("nextToggle") == toggleDeadline)
+                    }
                 }
             } finally { inst.runOnMainSync { if (!settings.isFinishing) settings.finish() } }
         } finally {

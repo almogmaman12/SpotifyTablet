@@ -1037,10 +1037,7 @@ private void fetchJellyfinVolume() {
         if (pollingSuspended) {
             pollingSuspended = false;
             syncLyricsRendering();
-            if (aodController != null) {
-                aodController.startToggleMovement();
-                if (clockOverlay.getVisibility() == View.VISIBLE) aodController.startClockMovement();
-            }
+            if (aodController != null) aodController.resumeMovement();
             if (playbackStarted) {
                 updateClockTime();
                 resumeWidgetRefreshes();
@@ -1066,7 +1063,7 @@ private void fetchJellyfinVolume() {
         isVolUpPressed = isVolDownPressed = false;
         cancelPlayerPoll();
         cancelQueueFetch();
-        if (aodController != null) aodController.cleanup();
+        if (aodController != null) aodController.suspendMovement();
         syncLyricsRendering();
         if (lyricsViewModel != null) lyricsViewModel.retainPrefetchTracks(java.util.Collections.emptySet());
         prefetchedTrackIds.clear();
@@ -2377,7 +2374,7 @@ private void fetchJellyfinVolume() {
                 handler.removeCallbacks(progressUpdater);
                 visualTick.stop();
                 syncCoverDrift();
-                if (!pollingSuspended && aodController != null) aodController.startClockMovement();
+                if (aodController != null) aodController.startClockMovement();
             } else {
                 if (aodController != null) aodController.stopClockMovement();
                 if (activityResumed) visualTick.start();

@@ -2,6 +2,7 @@ package com.almog.spotifytablet;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 import java.lang.ref.WeakReference;
 import java.util.Random;
@@ -21,30 +22,34 @@ public class AodBurnInController {
 
     private boolean isClockActive = false;
     private boolean isToggleActive = false;
+    private boolean suspended;
+    private long nextClock, nextToggle;
     private final View.OnLayoutChangeListener ready = new View.OnLayoutChangeListener() {
         @Override public void onLayoutChange(View view, int l, int t, int r, int b,
                                              int oldL, int oldT, int oldR, int oldB) {
             if (r <= l || b <= t) return;
             view.removeOnLayoutChangeListener(this);
-            if (isClockActive) moveClock();
+            if (isClockActive && !suspended) moveClock();
         }
     };
 
     private final Runnable clockMover = new Runnable() {
         @Override
         public void run() {
-            if (!isClockActive) return;
+            if (!isClockActive || suspended) return;
             moveClock();
-            handler.postDelayed(this, CLOCK_MOVE_INTERVAL);
+            nextClock = SystemClock.uptimeMillis() + CLOCK_MOVE_INTERVAL;
+            handler.postAtTime(this, nextClock);
         }
     };
 
     private final Runnable toggleMover = new Runnable() {
         @Override
         public void run() {
-            if (!isToggleActive) return;
+            if (!isToggleActive || suspended) return;
             moveToggle();
-            handler.postDelayed(this, TOGGLE_MOVE_INTERVAL);
+            nextToggle = SystemClock.uptimeMillis() + TOGGLE_MOVE_INTERVAL;
+            handler.postAtTime(this, nextToggle);
         }
     };
 
@@ -57,7 +62,8 @@ public class AodBurnInController {
         if (isClockActive) return;
         isClockActive = true;
         handler.removeCallbacks(clockMover);
-        handler.post(clockMover);
+        nextClock = SystemClock.uptimeMillis();
+        if (!suspended) handler.postAtTime(clockMover, nextClock);
     }
 
     public void stopClockMovement() {
@@ -74,12 +80,39 @@ public class AodBurnInController {
         if (isToggleActive) return;
         isToggleActive = true;
         handler.removeCallbacks(toggleMover);
-        handler.post(toggleMover);
+        nextToggle = SystemClock.uptimeMillis();
+        if (!suspended) handler.postAtTime(toggleMover, nextToggle);
     }
 
     public void stopToggleMovement() {
         isToggleActive = false;
         handler.removeCallbacks(toggleMover);
+    }
+
+    // A fresh dashboard can already show the clock before it has ever started
+    // moving. Visiting Settings must neither start it nor reset a running timer.
+    void suspendMovement() {
+        if (suspended) return;
+        suspended = true;
+        handler.removeCallbacks(clockMover);
+        handler.removeCallbacks(toggleMover);
+        View clock = clockContentRef.get();
+        if (clock != null) {
+            clock.removeOnLayoutChangeListener(ready);
+            if (isClockActive && (clock.getWidth() == 0 || clock.getHeight() == 0)) {
+                nextClock = SystemClock.uptimeMillis();
+            }
+            // Let an already-started three-second translation keep its original
+            // trajectory. No new movement runs until the dashboard returns.
+        }
+    }
+
+    void resumeMovement() {
+        if (!suspended) return;
+        suspended = false;
+        long now = SystemClock.uptimeMillis();
+        if (isClockActive) handler.postAtTime(clockMover, Math.max(now, nextClock));
+        if (isToggleActive) handler.postAtTime(toggleMover, Math.max(now, nextToggle));
     }
 
     private void moveClock() {
