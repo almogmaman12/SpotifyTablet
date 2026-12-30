@@ -20,6 +20,7 @@ app/build/
 build/
 
 # Scratch & temp files
+__pycache__/
 scratch/
 curl_out.json
 spicy.html

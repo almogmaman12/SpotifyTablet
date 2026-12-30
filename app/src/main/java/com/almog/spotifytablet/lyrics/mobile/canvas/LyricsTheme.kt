@@ -1,5 +1,6 @@
 package com.almog.spotifytablet.lyrics.mobile.canvas
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -60,15 +61,24 @@ object LyricsTheme {
     /** True while the line being sung belongs to a chorus (set by the renderer, read now and then by the activity). */
     @JvmField @Volatile var chorusNow: Boolean = false
 
-    private fun current(): Int = if (drawingSecond && singerColors && accent2Argb != 0) accent2Argb else accentArgb
+    // Color.lerp converts through Oklab. All fragments of one voice use the same two
+    // conversions until a cover, color-journey step or tint setting changes.
+    private class Ink(val accent: Int, tint: Int) {
+        val text = if (accent == 0) Color.White else lerp(Color.White, Color(accent), tint / 100f)
+        val glow = if (accent == 0) Color.White else lerp(Color.White, Color(accent), (0.8f * tint / 55f).coerceIn(0f, 1f))
+    }
+    private val lead by derivedStateOf { Ink(accentArgb, tintPct) }
+    private val guest by derivedStateOf { Ink(accent2Argb, tintPct) }
+    private fun current() = if (drawingSecond && singerColors && accent2Argb != 0) guest else lead
 
     /** The sung text: white with a clear tint of the accent, so it stays easy to read on the dark background. */
-    fun text(strength: Float = 1f): Color = current().let {
-        if (it == 0 || strength <= 0f) Color.White else lerp(Color.White, Color(it), (tintPct / 100f) * strength.coerceAtMost(1f))
+    fun text(strength: Float = 1f): Color {
+        if (strength <= 0f) return Color.White
+        val ink = current()
+        if (strength >= 1f || ink.accent == 0) return ink.text
+        return lerp(Color.White, Color(ink.accent), (tintPct / 100f) * strength)
     }
 
     /** The glow around the active words. */
-    fun glow(): Color = current().let {
-        if (it == 0) Color.White else lerp(Color.White, Color(it), (0.8f * tintPct / 55f).coerceIn(0f, 1f))
-    }
+    fun glow(): Color = current().glow
 }

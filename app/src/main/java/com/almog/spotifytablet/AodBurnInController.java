@@ -21,6 +21,14 @@ public class AodBurnInController {
 
     private boolean isClockActive = false;
     private boolean isToggleActive = false;
+    private final View.OnLayoutChangeListener ready = new View.OnLayoutChangeListener() {
+        @Override public void onLayoutChange(View view, int l, int t, int r, int b,
+                                             int oldL, int oldT, int oldR, int oldB) {
+            if (r <= l || b <= t) return;
+            view.removeOnLayoutChangeListener(this);
+            if (isClockActive) moveClock();
+        }
+    };
 
     private final Runnable clockMover = new Runnable() {
         @Override
@@ -57,6 +65,7 @@ public class AodBurnInController {
         handler.removeCallbacks(clockMover);
         View clockContent = clockContentRef.get();
         if (clockContent != null) {
+            clockContent.removeOnLayoutChangeListener(ready);
             clockContent.animate().cancel();
         }
     }
@@ -83,7 +92,9 @@ public class AodBurnInController {
         int ch = clockContent.getHeight();
 
         if (cw == 0 || ch == 0) {
-            clockContent.post(this::moveClock);
+            // A hidden or detached view may never lay out. Do not spin the UI queue.
+            clockContent.removeOnLayoutChangeListener(ready);
+            clockContent.addOnLayoutChangeListener(ready);
             return;
         }
 

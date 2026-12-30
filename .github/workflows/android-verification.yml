@@ -18,9 +18,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Check visual resource parity with pre-optimization main
+      - name: Check visual resources and replay the WebView against pre-optimization main
         run: |
-          git diff --exit-code b643fbaa3bd37f00f255d5b4941407340bf00587 HEAD -- app/src/main/res app/src/main/assets
+          # The page scheduler is executable code. Compare its actual frame states below.
+          git diff --exit-code b643fbaa3bd37f00f255d5b4941407340bf00587 HEAD -- app/src/main/res app/src/main/assets ':(exclude)app/src/main/assets/spicy/spicy.js'
+          node tools/test_spicy_scheduler.cjs
       - name: Test exact screenshot regression tooling
         run: |
           python -m pip install 'Pillow>=11,<13'
@@ -36,7 +38,7 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Build and run JVM tests
-        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
       - name: Preserve original release APK
         if: success()
         run: |

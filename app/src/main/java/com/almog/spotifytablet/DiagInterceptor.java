@@ -22,6 +22,8 @@ public final class DiagInterceptor implements Interceptor {
             AppStatus.noteHttp(host, response.code(), null);
             return response;
         } catch (IOException e) {
+            // A screen being hidden or superseded is not a network outage.
+            if (chain.call().isCanceled()) throw e;
             String msg = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
             DiagLog.net(host, path, 0, SystemClock.elapsedRealtime() - start, msg);
             AppStatus.noteHttp(host, 0, msg);

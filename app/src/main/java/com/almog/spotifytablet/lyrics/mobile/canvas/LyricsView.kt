@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -45,6 +46,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.almog.spotifytablet.lyrics.mobile.RenderConfig
 import com.almog.spotifytablet.lyrics.mobile.ScrollConfig
 import com.almog.spotifytablet.lyrics.mobile.animation.LineAnimState
+import com.almog.spotifytablet.lyrics.mobile.animation.samePausedPaint
 import com.almog.spotifytablet.lyrics.mobile.animation.LyricsAnimator
 import com.almog.spotifytablet.lyrics.mobile.animation.AppleMusicMotion
 import com.almog.spotifytablet.lyrics.mobile.models.Line
@@ -300,6 +302,8 @@ fun LyricsView(
             var dynamicYScratch = FloatArray(0)
             var settledYScratch = FloatArray(0)
             var stillFrames = 0
+            var simulated = animStates
+            var previousTime = Long.MIN_VALUE
             var lastLayouts: List<LineLayout>? = null
             var slotLayouts: List<LineLayout>? = null
             var slotGap = Float.NaN
@@ -331,7 +335,7 @@ fun LyricsView(
                     if (lastFrameTimeNanos != 0L && frameTimeNanos - lastFrameTimeNanos < com.almog.spotifytablet.PowerSettings.minFrameNanos) {
                         return@withFrameNanos
                     }
-                    val previousStates = animStates
+                    val previousStates = simulated
                     val previousOffsets = dynamicYOffsets
                     val previousScroll = scrollManager.animScrollY
                     onFrameTickUpdated?.invoke(frameTimeNanos)
@@ -340,7 +344,8 @@ fun LyricsView(
                     val currentLines = linesUpdated
                     // The same lyrics laid out again (romanized, resized): seen here, on the frame
                     // that first draws the new layouts, so the scroll jumps with them.
-                    if (lastLayouts != null && currentLayouts !== lastLayouts) scrollManager.onRelayout()
+                    val sameLayout = currentLayouts === lastLayouts
+                    if (lastLayouts != null && !sameLayout) scrollManager.onRelayout()
                     lastLayouts = currentLayouts
                     val currentTime = currentTimeProvider()
 
@@ -354,7 +359,14 @@ fun LyricsView(
 
                     if (currentLayouts.size == currentLines.size && currentLines.isNotEmpty()) {
                         // 1. Step the animator for visual properties (scale, opacity, glow).
-                        animStates = animator.animate(currentLines, currentTime, deltaTime, scrollManager.hideLineBlur, lyricsType, romanizationLinesUpdated)
+                        simulated = animator.animate(currentLines, currentTime, deltaTime, scrollManager.hideLineBlur, lyricsType, romanizationLinesUpdated)
+                        // Keep integrating every spring all the way to rest. A paused word's lift
+                        // can oscillate near 1e-30 em long after its last paintable movement.
+                        if (isPlayingUpdated || !sameLayout || previousTime != currentTime ||
+                            scrollManager.isUserScrolling || !samePausedPaint(animStates, simulated)) {
+                            animStates = simulated
+                        }
+                        previousTime = currentTime
 
                         // 1.5 Calculate dynamic Y offsets based on interlude scales.
                         var accumulatedY = 0f
@@ -392,7 +404,7 @@ fun LyricsView(
                         fun slotOf(i: Int): Float = lineSlots[i]
                         for (i in currentLayouts.indices) {
                             val layout = currentLayouts[i]
-                            val state = animStates.getOrNull(i)
+                            val state = simulated.getOrNull(i)
 
                             if (layout.isInterlude) {
                                 val line = layout.line
@@ -498,7 +510,7 @@ fun LyricsView(
                         } else if (trailNow != 0L) trailNow = 0L
                     }
                     val still = (!isPlayingUpdated || staticUpdated) && !scrollManager.isUserScrolling &&
-                        animStates == previousStates && dynamicYOffsets === previousOffsets &&
+                        simulated == previousStates && dynamicYOffsets === previousOffsets &&
                         scrollManager.animScrollY == previousScroll && trailNow == 0L
                     stillFrames = if (still) stillFrames + 1 else 0
                 }
@@ -530,13 +542,21 @@ fun LyricsView(
                 .drawWithContent {
                     drawContent()
                     val covered = maskBottomUpdated()
-                    val brush = if (covered <= 0f) fadeBrush else pinnedMask.brush(
-                        maskStops.copy(
-                            innerBottom = ((size.height - covered - pinnedFadePx) / size.height).coerceIn(maskStops.innerTop, 1f),
-                            outerBottom = ((size.height - covered) / size.height).coerceIn(maskStops.innerTop, 1f),
-                        ),
+                    val stops = if (covered <= 0f) maskStops else maskStops.copy(
+                        innerBottom = ((size.height - covered - pinnedFadePx) / size.height).coerceIn(maskStops.innerTop, 1f),
+                        outerBottom = ((size.height - covered) / size.height).coerceIn(maskStops.innerTop, 1f),
                     )
-                    drawRect(brush = brush, blendMode = BlendMode.DstIn)
+                    val brush = if (covered <= 0f) fadeBrush else pinnedMask.brush(stops)
+                    // DstIn with alpha 1 leaves the center unchanged. Keep the original full
+                    // brush bounds and two extra pixel rows at each edge for filtering.
+                    val topEnd = kotlin.math.ceil(stops.innerTop * size.height) + 2f
+                    val bottomStart = kotlin.math.floor(stops.innerBottom * size.height) - 2f
+                    if (bottomStart <= topEnd) {
+                        drawRect(brush = brush, blendMode = BlendMode.DstIn)
+                    } else {
+                        clipRect(bottom = topEnd) { drawRect(brush = brush, blendMode = BlendMode.DstIn) }
+                        clipRect(top = bottomStart) { drawRect(brush = brush, blendMode = BlendMode.DstIn) }
+                    }
                 }
                 .pointerInput(scrollManager) {
                     // Interaction: Dragging.

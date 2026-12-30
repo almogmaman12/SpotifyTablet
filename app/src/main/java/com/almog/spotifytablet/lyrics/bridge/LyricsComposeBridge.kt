@@ -8,13 +8,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import com.almog.spotifytablet.lyrics.ui.LyricsView
+import com.almog.spotifytablet.lyrics.ui.LyricsContent
 import com.almog.spotifytablet.lyrics.viewmodel.LyricsViewModel
 
 /**
  * Clean Java-to-Kotlin/Compose interop bridge for initializing and interacting with ComposeView.
  */
-/** The opaque clock or a stopped activity can suspend the mobile frame loop without disposing lyrics. */
+/** An opaque clock or stopped activity can suspend rendering without disposing lyrics. */
 internal val LocalLyricsRenderingEnabled = compositionLocalOf { true }
 
 object LyricsComposeBridge {
@@ -83,8 +83,9 @@ object LyricsComposeBridge {
                 val noLyrics = !ui.isLoading && (ui.track == null || ui.track?.lines.isNullOrEmpty())
                 LaunchedEffect(noLyrics) { noLyricsListener?.onNoLyricsChanged(noLyrics) }
                 CompositionLocalProvider(LocalLyricsRenderingEnabled provides renderingEnabled.value) {
-                    LyricsView(
-                        viewModel = viewModel,
+                    LyricsContent(
+                        uiState = ui,
+                        onUserScrollStateChanged = viewModel::setUserScrolling,
                         onLineClicked = { pos ->
                             onSeekListener?.onSeekRequested(pos)
                         }

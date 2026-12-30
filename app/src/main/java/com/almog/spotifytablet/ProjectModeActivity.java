@@ -84,13 +84,9 @@ public class ProjectModeActivity extends AppCompatActivity {
 
     // Auto Mode & Inactivity Tracking Fields
     private String currentAutoEffectiveSource = "spotify";
-    private final Object autoModeLock = new Object();
-    private boolean spotifyChecked = false;
-    private boolean jellyfinChecked = false;
-    private boolean spotifyActive = false;
-    private boolean jellyfinActive = false;
-    private String tempSpotifyBody = null;
-    private String tempJellyfinBody = null;
+    private PlaybackPoll playerPoll;
+    private final PlaybackPoll.Backoff spotifyBackoff =
+            new PlaybackPoll.Backoff(android.os.SystemClock::elapsedRealtime, 5000L);
     private long lastActivePlaybackTimestamp = System.currentTimeMillis();
     private String jellyfinTargetUserName = Constants.DEFAULT_JELLYFIN_TARGET_USER;
 
@@ -162,9 +158,6 @@ public class ProjectModeActivity extends AppCompatActivity {
         setupGoogleSignIn();
         updateSourceTheme(mediaSource);
 
-        handler.post(clockUpdater);
-        handler.post(spotifyUpdater);
-        resetIdleTimer();
     }
 
     private void resetIdleTimer() {
@@ -571,7 +564,7 @@ public class ProjectModeActivity extends AppCompatActivity {
                         @Override public void onResponse(@NonNull Call c, @NonNull Response r) {
         try { 
                              
-                            handler.postDelayed(spotifyUpdater, 500); 
+                            refreshAfterCommand();
                         } finally {
             if (r != null) r.close();
         }
@@ -605,7 +598,7 @@ public class ProjectModeActivity extends AppCompatActivity {
               @Override public void onResponse(@NonNull Call c, @NonNull Response r) {
         try {
                   
-                  handler.postDelayed(spotifyUpdater, 500);
+                  refreshAfterCommand();
               } finally {
             if (r != null) r.close();
         }
@@ -762,115 +755,59 @@ public class ProjectModeActivity extends AppCompatActivity {
         // Implementation logic for updating volume UI
     }
 
+    private boolean resumed;
+    private String requestedArt;
+
+    private void cancelPlayerPoll() {
+        handler.removeCallbacks(spotifyUpdater);
+        if (playerPoll != null) playerPoll.cancel();
+        playerPoll = null;
+    }
+
     private void fetchCurrentSong() {
-        if (!isSpotifyUpdateEnabled) {
+        cancelPlayerPoll();
+        if (!resumed || !isSpotifyUpdateEnabled || isDestroyed()) return;
+        String source = mediaSource;
+        playerPoll = new PlaybackPoll(http, handler::post, source, result -> {
+            if (result != playerPoll || !resumed || !isSpotifyUpdateEnabled || !source.equals(mediaSource)) return;
+            playerPoll = null;
+            if ("auto".equals(source)) {
+                String chosen = result.activeSource(java.util.Arrays.asList("spotify", "jellyfin"),
+                        currentAutoEffectiveSource, false);
+                if (!chosen.equals(currentAutoEffectiveSource)) {
+                    currentAutoEffectiveSource = chosen;
+                    updateSourceTheme("auto");
+                }
+                if ("jellyfin".equals(chosen)) parseJellyfinSessionAndUpdate(result.jellyfin);
+                else if (result.spotifyStatus != 429) parseSpotifySessionAndUpdate(result.spotify);
+            } else if ("jellyfin".equals(source)) {
+                applyJellyfinPlayback(result);
+            } else if (result.spotifyStatus == 401) {
+                authManager.clearTokens();
+            } else if (result.spotifyStatus == 429) {
+                scheduleSpotify(spotifyBackoff.remaining());
+                return;
+            } else if (result.spotify != null || result.spotifyStatus == 204) {
+                parseSpotifySessionAndUpdate(result.spotify);
+            }
+            checkInactivityReversion();
             rescheduleSpotify();
-            return;
-        }
-        if ("jellyfin".equals(mediaSource)) {
-            fetchJellyfinCurrentSong();
-            return;
-        }
-        if ("auto".equals(mediaSource)) {
-            fetchAutoCurrentSong();
-            return;
-        }
-        authManager.getAccessToken(new AuthManager.AuthCallback() {
-            @Override
-            public void onTokenReceived(String token) {
-                spotifyAccessToken = token;
-                Request request = new Request.Builder()
-                        .url("https://api.spotify.com/v1/me/player?additional_types=track,episode")
-                        .addHeader("Authorization", "Bearer " + spotifyAccessToken)
-                        .build();
-
-                http.newCall(request).enqueue(new Callback() {
-                    @Override public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                        checkInactivityReversion();
-                        rescheduleSpotify();
-                    }
-                    @Override public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-        try {
-                        if (response.code() == 401) {
-                            authManager.clearTokens();
-                            
-                            checkInactivityReversion();
-                            rescheduleSpotify();
-                            return;
-                        }
-
-                        if (response.code() == 429) {
-                            String retryAfter = response.header("Retry-After", "5");
-                            int waitSeconds = Integer.parseInt(retryAfter);
-                            
-                            handler.removeCallbacks(spotifyUpdater);
-                            handler.postDelayed(spotifyUpdater, waitSeconds * 1000L);
-                            return;
-                        }
-
-                        if (response.isSuccessful() && response.body() != null) {
-                            if (response.code() == 204) {
-                                
-                                isPlaying = false;
-                                runOnUiThread(() -> {
-                                    songTitle.setText("Not Playing");
-                                    artistName.setText("");
-                                    progressBar.setProgress(0);
-                                    Button playBtn = findViewById(R.id.pmBtnPlayPause);
-                                    if (playBtn != null) {
-                                        playBtn.setText("►");
-                                    }
-                                });
-                                checkInactivityReversion();
-                                rescheduleSpotify();
-                                return;
-                            }
-                            
-                            try {
-                                String bodyStr = response.body().string();
-                                if (bodyStr.isEmpty()) {
-                                    checkInactivityReversion();
-                                    rescheduleSpotify();
-                                    return;
-                                }
-                                parseSpotifySessionAndUpdate(bodyStr);
-                            } catch (Exception e) { Log.e(TAG, "Spotify parse error", e); }
-                        }
-                        
-                        checkInactivityReversion();
-                        rescheduleSpotify();
-                    } finally {
-            if (response != null) response.close();
-        }
-    }
-                });
-            }
-
-            @Override
-            public void onError(String error) {
-                Log.e(TAG, "Token error: " + error);
-                checkInactivityReversion();
-                rescheduleSpotify();
-            }
         });
+        playerPoll.start(authManager::getAccessToken, token -> spotifyAccessToken = token,
+                jellyfinServerUrl, jellyfinApiKey, this::getJellyfinActiveSession, spotifyBackoff);
     }
 
-    private void parseSpotifySessionAndUpdate(String bodyStr) {
+    private void parseSpotifySessionAndUpdate(JSONObject root) {
         try {
-            if (bodyStr == null || bodyStr.isEmpty()) {
+            if (root == null) {
                 isPlaying = false;
-                runOnUiThread(() -> {
-                    songTitle.setText("Not Playing");
-                    artistName.setText("");
-                    progressBar.setProgress(0);
-                    Button playBtn = findViewById(R.id.pmBtnPlayPause);
-                    if (playBtn != null) {
-                        playBtn.setText("►");
-                    }
-                });
+                songTitle.setText("Not Playing");
+                artistName.setText("");
+                progressBar.setProgress(0);
+                Button playBtn = findViewById(R.id.pmBtnPlayPause);
+                if (playBtn != null) playBtn.setText("►");
                 return;
             }
-            JSONObject root = new JSONObject(bodyStr);
             if (root.isNull("item")) {
                 return;
             }
@@ -907,11 +844,7 @@ public class ProjectModeActivity extends AppCompatActivity {
             final String finalArtist = artist;
             final String finalImgUrl = imgUrl;
             runOnUiThread(() -> {
-                songTitle.setText(title);
-                artistName.setText(finalArtist);
-                if (!isDestroyed() && !isFinishing() && finalImgUrl != null && !finalImgUrl.isEmpty()) {
-                    Glide.with(glideContext()).load(finalImgUrl).into(albumArt);
-                }
+                updateMediaLabels(title, finalArtist, finalImgUrl);
                 progressBar.setMax(durationMs);
                 progressBar.setProgress(progressMs);
                 
@@ -925,9 +858,31 @@ public class ProjectModeActivity extends AppCompatActivity {
         }
     }
 
+    private void updateMediaLabels(String title, String artist, String url) {
+        if (!title.contentEquals(songTitle.getText())) songTitle.setText(title);
+        if (!artist.contentEquals(artistName.getText())) artistName.setText(artist);
+        if (url == null || url.isEmpty() || isDestroyed() || isFinishing()) return;
+        // A failed/cleared image still needs a retry even when the URL is unchanged.
+        if (url.equals(requestedArt) && albumArt.getDrawable() != null) return;
+        requestedArt = url;
+        Glide.with(this).load(url).into(albumArt);
+    }
+
     private void rescheduleSpotify() {
-        handler.removeCallbacks(spotifyUpdater);
-        handler.postDelayed(spotifyUpdater, 2000);
+        scheduleSpotify(2000);
+    }
+
+    private void scheduleSpotify(long delay) {
+        if (resumed && isSpotifyUpdateEnabled && !handler.hasCallbacks(spotifyUpdater)) {
+            handler.postDelayed(spotifyUpdater, delay);
+        }
+    }
+
+    private void refreshAfterCommand() {
+        handler.post(() -> {
+            cancelPlayerPoll();
+            scheduleSpotify(500);
+        });
     }
 
     // ==========================================
@@ -951,7 +906,6 @@ public class ProjectModeActivity extends AppCompatActivity {
         // Already signed in (here or from Settings)? Start right away; otherwise try silently.
         if (GoogleCalendarClient.isConnected(this)) {
             calendarReady = true;
-            handler.post(calendarUpdater);
             return;
         }
         mGoogleSignInClient.silentSignIn().addOnCompleteListener(this, this::handleSignInResult);
@@ -975,8 +929,11 @@ public class ProjectModeActivity extends AppCompatActivity {
      * events with a red color, a red-style title, or on the exams calendar; everything else is left to
      * the always-on clock's "next event".
      */
+    private boolean calendarInFlight;
+
     private void fetchCalendarEvents() {
-        if (!calendarReady) return;
+        if (!calendarReady || !resumed || calendarInFlight) return;
+        calendarInFlight = true;
         new Thread(() -> {
             long now = System.currentTimeMillis();
             List<CalendarEventAdapter.CalendarEvent> result = new ArrayList<>();
@@ -990,8 +947,10 @@ public class ProjectModeActivity extends AppCompatActivity {
             }
             result.sort((e1, e2) -> Long.compare(e1.timeUntilMs, e2.timeUntilMs));
             runOnUiThread(() -> {
-                if (isDestroyed()) return;
+                calendarInFlight = false;
+                if (!resumed || isDestroyed()) return;
                 calendarAdapter.updateEvents(result);
+                handler.removeCallbacks(calendarUpdater);
                 handler.postDelayed(calendarUpdater, 60000); // Check again in a minute
             });
         }).start();
@@ -1002,6 +961,8 @@ public class ProjectModeActivity extends AppCompatActivity {
     // ==========================================
     @Override
     protected void onPause() {
+        resumed = false;
+        cancelPlayerPoll();
         super.onPause();
         // We pause the intensive updates if we leave the activity
         handler.removeCallbacksAndMessages(null);
@@ -1041,8 +1002,9 @@ public class ProjectModeActivity extends AppCompatActivity {
 
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
         if (isSpotifyUpdateEnabled) {
-            handler.postDelayed(this::fetchCurrentSong, 200); // Small delay to ensure state
-            rescheduleSpotify();
+            scheduleSpotify(200);
+        } else {
+            cancelPlayerPoll();
         }
     }
 
@@ -1054,6 +1016,7 @@ public class ProjectModeActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         
         // Sync update state and media source from shared prefs
         isSpotifyUpdateEnabled = getSharedPreferences("SpotifyPrefs", MODE_PRIVATE).getBoolean("spotify_updates_enabled", true);
@@ -1075,7 +1038,7 @@ public class ProjectModeActivity extends AppCompatActivity {
 
         // Resume handlers
         handler.post(clockUpdater);
-        handler.post(spotifyUpdater);
+        scheduleSpotify(0);
         if (calendarReady) handler.post(calendarUpdater);
         resetIdleTimer();
     }
@@ -1190,11 +1153,7 @@ public class ProjectModeActivity extends AppCompatActivity {
             final String imgUrl = baseUrl + "/Items/" + imageId + "/Images/Primary?api_key=" + jellyfinApiKey;
 
             runOnUiThread(() -> {
-                songTitle.setText(title);
-                artistName.setText(artist);
-                if (!isDestroyed() && !isFinishing() && imgUrl != null && !imgUrl.isEmpty()) {
-                    Glide.with(glideContext()).load(imgUrl).into(albumArt);
-                }
+                updateMediaLabels(title, artist, imgUrl);
                 progressBar.setMax(durationMs);
                 progressBar.setProgress(progressMs);
                 
@@ -1208,232 +1167,18 @@ public class ProjectModeActivity extends AppCompatActivity {
         }
     }
 
-    private void fetchJellyfinCurrentSong() {
-        if (jellyfinServerUrl == null || jellyfinServerUrl.isEmpty() || jellyfinApiKey == null || jellyfinApiKey.isEmpty()) {
-            runOnUiThread(() -> {
-                songTitle.setText("Jellyfin Not Configured");
-                artistName.setText("Long-press bottom-left button to setup");
-                albumArt.setImageDrawable(null);
-                progressBar.setProgress(0);
-            });
-            checkInactivityReversion();
-            rescheduleSpotify();
-            return;
-        }
-
-        String baseUrl = jellyfinServerUrl;
-        if (baseUrl.endsWith("/")) {
-            baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
-        }
-
-        String url = baseUrl + "/Sessions";
-        Request request = new Request.Builder()
-                .url(url)
-                .addHeader("Authorization", "MediaBrowser Token=\"" + jellyfinApiKey + "\"")
-                .build();
-
-        http.newCall(request).enqueue(new Callback() {
-            @Override
-            public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                runOnUiThread(() -> {
-                    songTitle.setText("Jellyfin Server Offline");
-                    artistName.setText(e.getMessage());
-                });
-                checkInactivityReversion();
-                rescheduleSpotify();
-            }
-
-            @Override
-            public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-        try {
-                if (!response.isSuccessful()) {
-                    runOnUiThread(() -> {
-                        songTitle.setText("Jellyfin Connection Error");
-                        artistName.setText("Status: " + response.code());
-                    });
-                    
-                    checkInactivityReversion();
-                    rescheduleSpotify();
-                    return;
-                }
-
-                String body = response.body().string();
-                
-                JSONObject activeSession = getJellyfinActiveSession(body);
-                parseJellyfinSessionAndUpdate(activeSession);
-                checkInactivityReversion();
-                rescheduleSpotify();
-            } finally {
-            if (response != null) response.close();
-        }
-    }
-        });
-    }
-
-    private void fetchAutoCurrentSong() {
-        synchronized (autoModeLock) {
-            spotifyChecked = false;
-            jellyfinChecked = false;
-            spotifyActive = false;
-            jellyfinActive = false;
-            tempSpotifyBody = null;
-            tempJellyfinBody = null;
-        }
-
-        // 1. Fetch Spotify
-        authManager.getAccessToken(new AuthManager.AuthCallback() {
-            @Override
-            public void onTokenReceived(String token) {
-                spotifyAccessToken = token;
-                Request request = new Request.Builder()
-                        .url("https://api.spotify.com/v1/me/player?additional_types=track,episode")
-                        .addHeader("Authorization", "Bearer " + spotifyAccessToken)
-                        .build();
-
-                http.newCall(request).enqueue(new Callback() {
-                    @Override
-                    public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                        synchronized (autoModeLock) {
-                            spotifyChecked = true;
-                            spotifyActive = false;
-                            checkAutoDecision();
-                        }
-                    }
-
-                    @Override
-                    public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-        try {
-                        synchronized (autoModeLock) {
-                            spotifyChecked = true;
-                            if (response.code() == 200) {
-                                tempSpotifyBody = response.body().string();
-                                try {
-                                    JSONObject json = new JSONObject(tempSpotifyBody);
-                                    spotifyActive = json.optBoolean("is_playing", false);
-                                } catch (Exception e) {
-                                    spotifyActive = false;
-                                }
-                            } else {
-                                spotifyActive = false;
-                            }
-                            
-                            checkAutoDecision();
-                        }
-                    } finally {
-            if (response != null) response.close();
-        }
-    }
-                });
-            }
-
-            @Override
-            public void onError(String error) {
-                synchronized (autoModeLock) {
-                    spotifyChecked = true;
-                    spotifyActive = false;
-                    checkAutoDecision();
-                }
-            }
-        });
-
-        // 2. Fetch Jellyfin
-        if (jellyfinServerUrl == null || jellyfinServerUrl.isEmpty() || jellyfinApiKey == null || jellyfinApiKey.isEmpty()) {
-            synchronized (autoModeLock) {
-                jellyfinChecked = true;
-                jellyfinActive = false;
-                checkAutoDecision();
-            }
+    private void applyJellyfinPlayback(PlaybackPoll result) {
+        int code = result.jellyfinStatus;
+        if (code >= 200 && code < 300) {
+            parseJellyfinSessionAndUpdate(result.jellyfin);
+        } else if (code == -1) {
+            songTitle.setText("Jellyfin Not Configured");
+            artistName.setText("Long-press bottom-left button to setup");
+            albumArt.setImageDrawable(null);
+            progressBar.setProgress(0);
         } else {
-            String baseUrl = jellyfinServerUrl;
-            if (baseUrl.endsWith("/")) {
-                baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
-            }
-            String url = baseUrl + "/Sessions";
-            Request request = new Request.Builder()
-                    .url(url)
-                    .addHeader("Authorization", "MediaBrowser Token=\"" + jellyfinApiKey + "\"")
-                    .build();
-
-            http.newCall(request).enqueue(new Callback() {
-                @Override
-                public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                    synchronized (autoModeLock) {
-                        jellyfinChecked = true;
-                        jellyfinActive = false;
-                        checkAutoDecision();
-                    }
-                }
-
-                @Override
-                public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-        try {
-                    synchronized (autoModeLock) {
-                        jellyfinChecked = true;
-                        if (response.isSuccessful()) {
-                            tempJellyfinBody = response.body().string();
-                            JSONObject activeSession = getJellyfinActiveSession(tempJellyfinBody);
-                            if (activeSession != null) {
-                                JSONObject playState = activeSession.optJSONObject("PlayState");
-                                jellyfinActive = playState != null && !playState.optBoolean("IsPaused", false);
-                            } else {
-                                jellyfinActive = false;
-                            }
-                        } else {
-                            jellyfinActive = false;
-                        }
-                        
-                        checkAutoDecision();
-                    }
-                } finally {
-            if (response != null) response.close();
-        }
-    }
-            });
-        }
-    }
-
-    private void checkAutoDecision() {
-        synchronized (autoModeLock) {
-            if (!spotifyChecked || !jellyfinChecked) {
-                return;
-            }
-
-            if (spotifyActive && jellyfinActive) {
-                currentAutoEffectiveSource = "spotify";
-            } else if (spotifyActive) {
-                currentAutoEffectiveSource = "spotify";
-            } else if (jellyfinActive) {
-                currentAutoEffectiveSource = "jellyfin";
-            }
-
-            final String activeSource = currentAutoEffectiveSource;
-
-            runOnUiThread(() -> {
-                updateSourceTheme("auto");
-            });
-
-            if ("spotify".equals(activeSource)) {
-                if (tempSpotifyBody != null && !tempSpotifyBody.isEmpty()) {
-                    parseSpotifySessionAndUpdate(tempSpotifyBody);
-                } else {
-                    isPlaying = false;
-                    runOnUiThread(() -> {
-                        songTitle.setText("Not Playing");
-                        artistName.setText("");
-                        progressBar.setProgress(0);
-                        Button playBtn = findViewById(R.id.pmBtnPlayPause);
-                        if (playBtn != null) {
-                            playBtn.setText("►");
-                        }
-                    });
-                }
-            } else {
-                JSONObject activeSession = getJellyfinActiveSession(tempJellyfinBody);
-                parseJellyfinSessionAndUpdate(activeSession);
-            }
-
-            checkInactivityReversion();
-            rescheduleSpotify();
+            songTitle.setText(code == 0 ? "Jellyfin Server Offline" : "Jellyfin Connection Error");
+            artistName.setText(code == 0 ? result.jellyfinError : "Status: " + code);
         }
     }
 
@@ -1582,6 +1327,7 @@ public class ProjectModeActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        cancelPlayerPoll();
         super.onDestroy();
         // Fully cleanup to prevent leaks to MainActivity
         triggerMacroDroidWebhook(false);

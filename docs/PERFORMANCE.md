@@ -27,7 +27,37 @@ Do not report measured gains until these checks actually run on representative h
 
 Run `python tools/device_performance.py collect --out results/baseline --seconds 86400 --interval 300` on a computer connected to the target tablet with ADB. Repeat with the optimized APK into a different directory. It collects process memory, frame statistics, thermal state, battery state, PID (and screenshots only if you pass `--screenshot`), but does not install anything, reset the device, change settings or upload results. Use `python tools/device_performance.py compare baseline.png optimized.png` to compare fixed screenshots by decoded pixels (requires Pillow). Capture at the exact same static playback state; differences in clock or other live data are not rendering regressions. Results remain local.
 
-The new performance policy sleeps the mobile animation loop while hidden under the opaque AOD clock or stopped; legacy web/native rendering paths retain their original behavior. Routine GC is pressure-triggered; the emergency memory guard remains enabled. Provider lookups share exact matching in-flight requests and limit concurrency to eight per source manager; enabled providers and ranking are unchanged. Thermal/memory pressure may limit queue prefetch to one track. The experimental minified release remains opt-in until validated on hardware.
+The mobile, native and WebView renderers suspend work when covered by the opaque clock or stopped. Active lyrics retain their original frame policy. During a pause the mobile springs continue integrating even after their residual vertical movement is too small to affect a pixel. The WebView scheduler is checked against the original renderer with `node tools/test_spicy_scheduler.cjs`. CI still compares every other packaged visual asset and resource to the reference.
+
+Routine GC is pressure-triggered and the emergency memory guard remains enabled. Provider lookups share matching in-flight requests and limit concurrency to eight per source manager. Enabled providers and ranking are unchanged. Thermal or memory pressure may limit queue prefetch to one track. The experimental minified release remains opt-in until validated on hardware.
+
+## Opt-in device checks
+
+Build the debug APK and its matching Android test package with `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`. Use a dedicated idle device with the same application ID, signing certificate and configuration. Check the existing installation before updating it in place. The CI artifacts use a different signing environment.
+
+Android instrumentation restarts the target process. Run one check at a time, then relaunch the dashboard even if the test fails. The examples use a single connected test device. Select the correct serial with `adb -s SERIAL` if more than one device is attached.
+
+```sh
+runner=com.almog.spotifytablet.test/androidx.test.runner.AndroidJUnitRunner
+pkg=com.almog.spotifytablet
+adb shell am instrument -w -r -e class "$pkg.DashboardReplayTest" -e dashboardReplay true -e seconds 120 "$runner"
+adb shell am start -W -n "$pkg/.MainActivity"
+```
+
+The replay injects synthetic Spotify and Jellyfin responses, a 68-line timed lyric fixture and two generated covers. It drives the real dashboard silently, including a pause, both playback paths, track changes and the clock. It does not exercise live audio, external transport controls or provider latency. Each `REPLAY` record includes elapsed time, CPU milliseconds, allocations, collections, PSS and FrameMetrics totals. CPU percentages use one core as 100%. Frame callback counts measure work submitted by the window. A duration over 16.67 ms does not imply a dropped display frame.
+
+The debug APK writes `paused.png`, `spotify.png` and `jellyfin.png` to its private `cache/dashboard-replay` directory. Copy each file with `adb exec-out run-as com.almog.spotifytablet cat cache/dashboard-replay/paused.png > paused.png` in a binary-safe shell. Use matching language, greeting period, provider settings and orientation. Keep screenshots local and use the exact comparison tool below.
+
+For other checks substitute the class and arguments in the instrumentation command.
+
+| Class | Arguments | What it covers |
+| --- | --- | --- |
+| DashboardObservationTest | `-e observeDashboard true -e seconds 300` | Normal dashboard operation with live, configured refreshes and aggregate endpoint counts |
+| RendererVisibilityTest | `-e renderers true` | Native and WebView visibility changes, seeks, interaction and resumption |
+| DashboardNavigationTest | `-e navigation true` | Settings round trip from the clock, callback cleanup and control wiring without sending commands |
+| BackgroundBlurTest | none | Bitmap reuse and invalidation |
+
+Run these checks with a compatible device configuration. The navigation check expects an idle clock, the standard controls and the keep-screen-on preference enabled. No test changes those preferences.
 
 ## Automatic on-device profiler
 

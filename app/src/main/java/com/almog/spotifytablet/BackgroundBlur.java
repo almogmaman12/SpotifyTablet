@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import java.util.Arrays;
 
 /**
  * Makes the blurred cover for the player background once, on a small copy, so the GPU doesn't blur a
@@ -25,6 +26,36 @@ public final class BackgroundBlur {
     // Scratch arrays are reused, but a published bitmap is never written into again:
     // the crossfade may still be displaying both of the preceding pictures.
     private static int[] pixels, scratch;
+    // A new track can have the same cover (or a completely different image at the same URL).
+    // Compare every pixel entering the filter. No hashes, approximate matches or full covers.
+    private static volatile CachedBlur previous;
+
+    private static final class CachedBlur {
+        final int[] input;
+        final float sigma;
+        final int vignette, generation;
+        final Result result;
+
+        CachedBlur(int[] input, float sigma, int vignette, Result result) {
+            this.input = input;
+            this.sigma = sigma;
+            this.vignette = vignette;
+            this.result = result;
+            generation = result.bitmap.getGenerationId();
+        }
+
+        boolean matches(int[] px, int w, int h, float strength, int edge) {
+            Bitmap b = result.bitmap;
+            return !b.isRecycled() && b.getGenerationId() == generation
+                    && b.getWidth() == w && b.getHeight() == h && sigma == strength
+                    && vignette == edge && Arrays.equals(input, px);
+        }
+    }
+
+    static void trimMemory() {
+        // Do not wait on an in-progress convolution or recycle a visible crossfade.
+        previous = null;
+    }
 
     static final class Result {
         final Bitmap bitmap;
@@ -55,6 +86,14 @@ public final class BackgroundBlur {
         }
         int[] px = pixels;
         small.getPixels(px, 0, tw, 0, 0, tw, th);
+        int v = vignettePct;
+        CachedBlur old = previous;
+        if (old != null && old.matches(px, tw, th, sigmaPx, v)) {
+            small.recycle();
+            lastLuma = old.result.luma;
+            return old.result;
+        }
+        int[] input = px.clone();
         BlurMath.gaussian(px, tw, th, sigmaPx / DOWNSCALE, scratch);
         small.setPixels(px, 0, tw, 0, 0, tw, th);
         long sum = 0;
@@ -64,7 +103,6 @@ public final class BackgroundBlur {
             sum += (299 * ((c >> 16) & 0xFF) + 587 * ((c >> 8) & 0xFF) + 114 * (c & 0xFF)) / 1000;
         }
         lastLuma = n > 0 ? sum / (n * 255f) : 0f;
-        int v = vignettePct;
         if (v > 0) {
             // Darkens the corners smoothly, inside the picture itself, so there is never an edge over the lyrics.
             float r = (float) Math.hypot(tw, th) / 2f;
@@ -74,6 +112,8 @@ public final class BackgroundBlur {
                     new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP));
             new Canvas(small).drawRect(0, 0, tw, th, vp);
         }
-        return new Result(small, lastLuma);
+        Result result = new Result(small, lastLuma);
+        previous = new CachedBlur(input, sigmaPx, v, result);
+        return result;
     }
 }

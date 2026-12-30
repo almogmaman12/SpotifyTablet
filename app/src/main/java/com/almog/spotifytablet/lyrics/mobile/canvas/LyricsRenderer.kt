@@ -48,23 +48,32 @@ private fun accentOf(l: LineAnimState): Float = if (l.state == ElementState.Acti
 private data class WipeBrushKey(
     val vertical: Boolean, val extent: Float, val width: Int, val height: Int,
     val s0: Float, val s1: Float,
-    val c0: Color, val c1: Color, val c2: Color, val c3: Color,
+    val from: Color, val to: Color, val fraction: Float,
 )
 private val settledWipeBrushes = android.util.LruCache<WipeBrushKey, Brush>(128)
 
 private fun wipeBrush(
     layout: TextLayoutResult, vertical: Boolean, extent: Float,
-    s0: Float, s1: Float, c0: Color, c1: Color, c2: Color, c3: Color,
-    settled: Boolean,
+    s0: Float, s1: Float, from: Color, to: Color, localLo: Float, bandW: Float,
 ): Brush {
-    fun create(): Brush = if (vertical) {
+    fun fraction(x: Float) = ((x - localLo) / bandW).coerceIn(0f, 1f)
+    fun tint(t: Float) = androidx.compose.ui.graphics.lerp(from, to, t)
+    fun create(c0: Color, c1: Color, c2: Color, c3: Color): Brush = if (vertical) {
         Brush.verticalGradient(0f to c0, s0 to c1, s1 to c2, 1f to c3, startY = 0f, endY = extent)
     } else {
         Brush.horizontalGradient(0f to c0, s0 to c1, s1 to c2, 1f to c3, startX = 0f, endX = extent)
     }
-    if (!settled || cachedHasEmoji(layout.layoutInput.text.text)) return create()
-    val key = WipeBrushKey(vertical, extent, layout.size.width, layout.size.height, s0, s1, c0, c1, c2, c3)
-    return settledWipeBrushes.get(key) ?: create().also { settledWipeBrushes.put(key, it) }
+    val first = fraction(0f)
+    val last = fraction(1f)
+    if (first != last || cachedHasEmoji(layout.layoutInput.text.text)) {
+        return create(tint(first), tint(fraction(s0)), tint(fraction(s1)), tint(last))
+    }
+    // The clamped ramp is monotone. If both end fractions match, all four lerps
+    // are identical. Keep even the endpoint color conversion and the original shader.
+    val key = WipeBrushKey(vertical, extent, layout.size.width, layout.size.height, s0, s1, from, to, first)
+    settledWipeBrushes.get(key)?.let { return it }
+    val color = tint(first)
+    return create(color, color, color, color).also { settledWipeBrushes.put(key, it) }
 }
 
 internal fun DrawScope.drawWipeText(
@@ -118,8 +127,6 @@ internal fun DrawScope.drawWipeText(
     // mid-fade value and build up gradually, NOT snap to full bright: keeping the endpoint
     // colour at a clamped stop makes the word's tip flash and the rest look darkened.
     val bandW = (localHi - localLo).coerceAtLeast(1e-4f)
-    fun colorAt(x: Float): Color =
-        androidx.compose.ui.graphics.lerp(leftColor, rightColor, ((x - localLo) / bandW).coerceIn(0f, 1f))
 
     val s0 = localLo.coerceIn(0.0001f, 0.9997f)
     val s1 = localHi.coerceIn(s0 + 0.0001f, 0.9998f)
@@ -127,9 +134,7 @@ internal fun DrawScope.drawWipeText(
     // coordinates (the canvas is translated to topLeft before the shader is applied), so the
     // gradient must span [0, w] — NOT absolute canvas x. Using absolute coords shifts the
     // band off the glyphs entirely and the clamped shader floods the word with one color.
-    val brush = wipeBrush(layoutResult, false, w, s0, s1,
-        colorAt(0f), colorAt(s0), colorAt(s1), colorAt(1f),
-        localHi <= 0f || localLo >= 1f)
+    val brush = wipeBrush(layoutResult, false, w, s0, s1, leftColor, rightColor, localLo, bandW)
     if (accentStrength > 0f && LyricsTheme.contrastPct > 0) {
         // A soft dark halo behind the words being sung, so they stand out from any background colour.
         val size = with(layoutResult.layoutInput.density) { layoutResult.layoutInput.style.fontSize.toPx() }
@@ -234,14 +239,10 @@ private fun DrawScope.drawVerticalWipeText(
     val localLo = ((loFrac * fh) - startYOffset) / h
     val localHi = ((hiFrac * fh) - startYOffset) / h
     val bandW = (localHi - localLo).coerceAtLeast(1e-4f)
-    fun colorAt(y: Float): Color =
-        androidx.compose.ui.graphics.lerp(bright, dim, ((y - localLo) / bandW).coerceIn(0f, 1f))
 
     val s0 = localLo.coerceIn(0.0001f, 0.9997f)
     val s1 = localHi.coerceIn(s0 + 0.0001f, 0.9998f)
-    val brush = wipeBrush(layoutResult, true, h, s0, s1,
-        colorAt(0f), colorAt(s0), colorAt(s1), colorAt(1f),
-        localHi <= 0f || localLo >= 1f)
+    val brush = wipeBrush(layoutResult, true, h, s0, s1, bright, dim, localLo, bandW)
     drawGlowThenText(layoutResult, topLeft, shadow) { drawGradientText(layoutResult, brush, topLeft) }
 }
 
@@ -436,6 +437,7 @@ internal fun DrawScope.drawStandardLine(
         val easeOutBack = 1f + 4f * u * u * u + 3f * u * u
         (1f - easeOutBack) * -0.18f * lyricSizePx(layout.words.firstOrNull()?.textLayoutResult ?: return, false)
     } else 0f
+    val paintPlan = lyricPaintPlan(lineAnim.state, lineAnim.isBackground, lineAnim.opacity, fallBlur, config, lit = lineAnim.lit)
     withTransform({ scale(grow, grow, growPivot); if (fallLift + landLift != 0f) translate(top = fallLift + landLift) }) {
     layout.words.forEach { wLayout ->
         val wordAnim = lineAnim.wordStates.getOrNull(wLayout.sourceWordIndex) ?: return@forEach
@@ -448,8 +450,6 @@ internal fun DrawScope.drawStandardLine(
         val yPos = dynamicY + wLayout.relativeOffset.y
         val textWidth = wLayout.textLayoutResult.size.width.toFloat()
         val textHeight = wLayout.textLayoutResult.size.height.toFloat()
-
-        val paintPlan = lyricPaintPlan(lineAnim.state, lineAnim.isBackground, lineAnim.opacity, fallBlur, config, lit = lineAnim.lit)
 
         val wordText = sourceWords.getOrNull(wLayout.sourceWordIndex)?.text.orEmpty()
         when {

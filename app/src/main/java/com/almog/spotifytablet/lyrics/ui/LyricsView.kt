@@ -339,8 +339,10 @@ fun NativeLyricsContent(
     }
 
     // ── Single frame-driven clock ────────────────────────────────────────────
-    LaunchedEffect(anchor.isPlaying, anchor.positionMs, anchor.anchorRealtimeMs, anchor.speed, displayLines) {
-        if (!anchor.isPlaying) {
+    val rendering = com.almog.spotifytablet.lyrics.bridge.LocalLyricsRenderingEnabled.current
+    LaunchedEffect(rendering, anchor, displayLines) {
+        if (!rendering) return@LaunchedEffect
+        if (!anchor.isPlaying || displayLines.isEmpty()) {
             currentPositionMs.longValue = anchor.positionMs
             displayPositionMs.longValue = anchor.positionMs
             return@LaunchedEffect
@@ -1106,7 +1108,8 @@ private fun SweepSegment(
 
     val baseAlpha = visuals.baseAlpha
     val amplitude = visuals.amplitude
-    val currentPhase by phaseState
+    // ACTIVE and DONE use the same lit text. Only the draw/layer passes need that boundary.
+    val unlit by remember(phaseState) { derivedStateOf { phaseState.value == PHASE_IDLE } }
     val rtl = visuals.rtl
 
     Box(
@@ -1159,7 +1162,7 @@ private fun SweepSegment(
     ) {
         Text(
             text = text,
-            style = if (currentPhase == PHASE_IDLE) visuals.textStyle else visuals.litTextStyle,
+            style = if (unlit) visuals.textStyle else visuals.litTextStyle,
             softWrap = false,
             maxLines = 1
         )

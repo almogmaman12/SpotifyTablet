@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.almog.spotifytablet.Constants
+import com.almog.spotifytablet.lyrics.bridge.LocalLyricsRenderingEnabled
 import com.almog.spotifytablet.lyrics.model.displayAttribution
 import com.almog.spotifytablet.lyrics.ui.LyricsAttributionBadge
 import com.almog.spotifytablet.lyrics.viewmodel.LyricsUiState
@@ -52,6 +53,7 @@ fun SpicyWebLyricsContent(
     val context = LocalContext.current
     val track = uiState.track
     val anchor = uiState.anchor
+    val rendering = LocalLyricsRenderingEnabled.current
 
     val currentOnLineClicked by rememberUpdatedState(onLineClicked)
     val currentOnUserScroll by rememberUpdatedState(onUserScrollStateChanged)
@@ -70,18 +72,23 @@ fun SpicyWebLyricsContent(
         val view = webView ?: return@LaunchedEffect
         if (!pageReady) return@LaunchedEffect
         val json = if (track == null || track.lines.isEmpty()) "{\"type\":\"Line\",\"lines\":[]}" else SpicyLyricsJson.toJson(track)
-        view.evaluateJavascript("SpicyLyrics.setLyrics(${SpicyLyricsJson.quote(json)})") { Log.d("SpicyWeb", "setLyrics returned $it, jsonLen=${json.length}") }
-        view.evaluateJavascript("SpicyLyrics.setFontSize($fontSizeSp)", null) // 0 = Spicy's own default
+        view.evaluateJavascript("SpicyLyrics.setLyrics(${SpicyLyricsJson.quote(json)});SpicyLyrics.setFontSize($fontSizeSp)", null)
     }
 
     // Playback clock -> page. The page extrapolates from this while playing, so it only needs updates
     // when the anchor changes (seek, pause/resume, periodic resync).
-    LaunchedEffect(webView, pageReady, anchor.positionMs, anchor.anchorRealtimeMs, anchor.isPlaying, anchor.speed) {
+    // Stop this page alone. WebView.pauseTimers() would suspend unrelated WebViews too.
+    // While hidden, anchor updates stay in Kotlin. The first visible frame uses the latest one.
+    LaunchedEffect(webView, pageReady, rendering, if (rendering) anchor else null) {
         val view = webView ?: return@LaunchedEffect
         if (!pageReady) return@LaunchedEffect
+        if (!rendering) {
+            view.evaluateJavascript("SpicyLyrics.setRenderingEnabled(false)", null)
+            return@LaunchedEffect
+        }
         val elapsed = SystemClock.elapsedRealtime() - anchor.anchorRealtimeMs
         val now = if (anchor.isPlaying) anchor.positionMs + (elapsed * anchor.speed).toLong() else anchor.positionMs
-        view.evaluateJavascript("SpicyLyrics.setAnchor($now,${anchor.isPlaying},${anchor.speed})", null)
+        view.evaluateJavascript("SpicyLyrics.setAnchor($now,${anchor.isPlaying},${anchor.speed});SpicyLyrics.setRenderingEnabled(true)", null)
     }
 
     Box(modifier = modifier.fillMaxSize()) {

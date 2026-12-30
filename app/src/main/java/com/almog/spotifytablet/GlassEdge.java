@@ -14,8 +14,9 @@ import android.view.View;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * A thin light along the top and left edge of a glass card that fades to nothing, and returns faintly at the
@@ -23,7 +24,8 @@ import java.util.List;
  * background and touch handling are untouched.
  */
 public final class GlassEdge extends Drawable {
-    private static final List<GlassEdge> ALL = new ArrayList<>();
+    // Each live view owns its edge through the overlay and layout listener.
+    private static final Set<GlassEdge> ALL = Collections.newSetFromMap(new WeakHashMap<>());
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();

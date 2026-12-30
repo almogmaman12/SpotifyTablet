@@ -8,7 +8,8 @@
  * The Spring class is a port of Fraktality's spr (MIT).
  *
  * Android drives it through window.SpicyLyrics:
- *   setLyrics(json), setAnchor(positionMs, isPlaying, speed), setFontSize(px), setOffsetMs(ms)
+ *   setLyrics(json), setAnchor(positionMs, isPlaying, speed), setRenderingEnabled(enabled),
+ *   setFontSize(px), setOffsetMs(ms)
  * and receives callbacks through the optional `Android` interface:
  *   onSeek(ms), onUserScroll(bool)
  */
@@ -238,6 +239,10 @@
   var offsetMs = 0;
   var blurLast = null;
   var lastFrame = 0;
+  var initialTimelineTime = document.timeline && document.timeline.currentTime;
+  var frameRequest = null;
+  var scrollWake = null;
+  var renderingEnabled = true;
   var idleFrames = 0;
   var layoutDirty = true;
   var glideBlockedUntil = 0;
@@ -426,7 +431,7 @@
    * Layout (stands in for Spicy's virtualizer: absolutely positioned rows with a trailing gap)
    * ---------------------------------------------------------------------------------------- */
   var resizeObserver = typeof ResizeObserver === "function"
-    ? new ResizeObserver(function () { layoutDirty = true; })
+    ? new ResizeObserver(function () { layoutDirty = true; wakeFrame(); })
     : null;
   function observeLines() {
     if (!resizeObserver) return;
@@ -515,6 +520,7 @@
     }
     userScrollUntil = now + USER_SCROLL_HOLD_MS;
     idleFrames = 0;
+    wakeFrame();
   }
   ["wheel", "touchstart", "touchmove"].forEach(function (evt) {
     scrollEl.addEventListener(evt, markUserScroll, { passive: true });
@@ -747,8 +753,44 @@
   /* ------------------------------------------------------------------------------------------
    * Frame loop
    * ---------------------------------------------------------------------------------------- */
+  function stopFrames() {
+    if (frameRequest !== null) {
+      cancelAnimationFrame(frameRequest);
+      frameRequest = null;
+    }
+    if (scrollWake !== null) {
+      clearTimeout(scrollWake);
+      scrollWake = null;
+    }
+  }
+
+  function wakeFrame() {
+    if (!renderingEnabled || !lines.length) { stopFrames(); return; }
+    if (frameRequest !== null) return;
+    stopFrames();
+    idleFrames = 0;
+    // The document timeline shares the rAF clock. Use its latest tick after a break when available.
+    var previous = document.timeline && document.timeline.currentTime;
+    lastFrame = previous && previous !== initialTimelineTime && nowMs() - previous <= 100 ? previous : 0;
+    frameRequest = requestAnimationFrame(frame);
+  }
+
   function frame(now) {
-    requestAnimationFrame(frame);
+    frameRequest = null;
+    try {
+      renderFrame(now);
+    } finally {
+      if (renderingEnabled && lines.length) {
+        if (anchor.playing || idleFrames <= 120) {
+          frameRequest = requestAnimationFrame(frame);
+        } else if (userScrolling) {
+          scrollWake = setTimeout(wakeFrame, Math.max(0, userScrollUntil - nowMs()));
+        }
+      }
+    }
+  }
+
+  function renderFrame(now) {
     var dt = lastFrame ? Math.min((now - lastFrame) / 1000, 0.1) : 1 / 60;
     lastFrame = now;
     if (!lines.length) return;
@@ -766,7 +808,6 @@
     if (layoutDirty) layout();
     autoScroll(pos, dt, now);
   }
-  requestAnimationFrame(frame);
 
   // Tap a line to seek to its start.
   scrollEl.addEventListener("click", function (e) {
@@ -792,7 +833,7 @@
     if (h > 0) { page.style.height = h + "px"; page.style.width = w + "px"; }
     return w + "x" + h;
   }
-  window.addEventListener("resize", pinViewport);
+  window.addEventListener("resize", function () { pinViewport(); wakeFrame(); });
   pinViewport();
   window.SpicyLyrics = {
     setLyrics: function (data) {
@@ -801,6 +842,7 @@
         if (typeof data === "string") data = JSON.parse(data);
         build(data || { lines: [] });
         idleFrames = 0;
+        wakeFrame();
         console.log("SpicyLyrics.setLyrics ok: lines=" + lines.length + " scroll=" + scrollEl.clientWidth + "x" + scrollEl.clientHeight +
           " content=" + (document.querySelector(".LyricsContent") || {}).clientHeight + " ua=" + navigator.userAgent);
         var dbg = document.getElementById("SpicyDebug");
@@ -814,6 +856,13 @@
     setAnchor: function (positionMs, isPlaying, speed) {
       anchor = { pos: positionMs, perf: nowMs(), playing: !!isPlaying, speed: speed || 1 };
       idleFrames = 0;
+      wakeFrame();
+    },
+    setRenderingEnabled: function (enabled) {
+      if (renderingEnabled === !!enabled) return;
+      renderingEnabled = !!enabled;
+      if (renderingEnabled) wakeFrame();
+      else stopFrames();
     },
     setFontSize: function (px) {
       if (px > 0) scrollEl.style.setProperty("--DefaultLyricsSize", px + "px");
@@ -821,8 +870,14 @@
       layoutDirty = true;
       scrollSnap = true;
       idleFrames = 0;
+      wakeFrame();
     },
-    setOffsetMs: function (ms) { offsetMs = ms || 0; },
+    setOffsetMs: function (ms) {
+      var offset = ms || 0;
+      if (offset === offsetMs) return;
+      offsetMs = offset;
+      wakeFrame();
+    },
     // Test hook: how many lines / which are active.
     _debug: function () { return { lines: lines.length, type: lyricsType, scrollIdx: scrollIdx }; }
   };

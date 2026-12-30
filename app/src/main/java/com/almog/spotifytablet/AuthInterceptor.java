@@ -11,7 +11,8 @@ public class AuthInterceptor implements Interceptor {
         Request original = chain.request();
         String token = TokenProvider.getToken();
         String host = original.url().host();
-        if (token != null && !token.isEmpty() && host.contains("spotify.com")) {
+        if (original.header("Authorization") == null && token != null && !token.isEmpty()
+                && (host.equals("spotify.com") || host.endsWith(".spotify.com"))) {
             Request modified = original.newBuilder()
                     .addHeader("Authorization", "Bearer " + token)
                     .build();

@@ -170,17 +170,21 @@ class LyricsAnimator(
             CubicSplineInterpolator(points.map { AnimationPoint(it.first, it.second) })
     }
 
+    private val scaleMotion = SpringSimulation.Coefficients(SCALE_FREQUENCY, SCALE_DAMPING)
+    private val liftMotion = SpringSimulation.Coefficients(Y_OFFSET_FREQUENCY, Y_OFFSET_DAMPING)
+    private val glowMotion = SpringSimulation.Coefficients(GLOW_FREQUENCY, GLOW_DAMPING)
+
     /** Word/letter-group container springs, snapped to resting on creation (reference lazy-init). */
     private inner class WordSprings {
-        val scale = SpringSimulation(scaleSpline.at(0f), SCALE_FREQUENCY, SCALE_DAMPING)
-        val yOffset = SpringSimulation(yOffsetSpline.at(0f), Y_OFFSET_FREQUENCY, Y_OFFSET_DAMPING)
-        val glow = SpringSimulation(glowSpline.at(0f), GLOW_FREQUENCY, GLOW_DAMPING)
+        val scale = SpringSimulation(scaleSpline.at(0f), scaleMotion)
+        val yOffset = SpringSimulation(yOffsetSpline.at(0f), liftMotion)
+        val glow = SpringSimulation(glowSpline.at(0f), glowMotion)
     }
 
     private inner class LetterSprings {
-        val scale = SpringSimulation(letterScaleSpline.at(0f), SCALE_FREQUENCY, SCALE_DAMPING)
-        val yOffset = SpringSimulation(letterYOffsetSpline.at(0f), Y_OFFSET_FREQUENCY, Y_OFFSET_DAMPING)
-        val glow = SpringSimulation(glowSpline.at(0f), GLOW_FREQUENCY, GLOW_DAMPING)
+        val scale = SpringSimulation(letterScaleSpline.at(0f), scaleMotion)
+        val yOffset = SpringSimulation(letterYOffsetSpline.at(0f), liftMotion)
+        val glow = SpringSimulation(glowSpline.at(0f), glowMotion)
     }
 
     private inner class DotSprings {
@@ -213,6 +217,8 @@ class LyricsAnimator(
      */
     private val timelineStates = TimelineStateCache()
     private val lineSnapshots = LineSnapshotCache()
+    private var restingTimeline: List<ElementState>? = null
+    private var restingRows = arrayOfNulls<LineAnimState>(0)
     private var staticFor: List<Line>? = null
     private var staticStates: List<LineAnimState> = emptyList()
     private var cachedFor: List<Line>? = null
@@ -223,6 +229,8 @@ class LyricsAnimator(
     private var blurAmounts = FloatArray(0)
 
     fun reset() {
+        restingTimeline = null
+        restingRows = arrayOfNulls(0)
         timelineStates.clear()
         lineSnapshots.clear()
         staticFor = null
@@ -277,6 +285,7 @@ class LyricsAnimator(
         staticStates = emptyList()
 
         if (lines !== cachedFor || romanizationLines !== cachedRomanizationFor) {
+            restingTimeline = null
             cachedFor = lines
             cachedRomanizationFor = romanizationLines
             cachedWordStates.clear()
@@ -299,7 +308,18 @@ class LyricsAnimator(
         // Minimal's `.LyricsContent:not(.HideLineBlur)` rules drop out while the user scrolls.
         val minimalLook = config.isMinimal && !suppressBlur
         // `.LyricsContent:not(:has(.line.Active)):not(:has(.line.NotSung))`: the song is over.
-        val allSung = states.none { it != ElementState.Sung }
+        val allSung = config.isMinimal && states.none { it != ElementState.Sung }
+        // Between timing boundaries, ordinary inactive syllable rows have no line scale
+        // tween. A row can rest only once its opacity and all its word springs are done.
+        // Timeline identity changes on seeks across boundaries, including overlaps.
+        val reusable = lyricsType == LyricsType.Syllable && !config.isMinimal
+        if (!reusable) {
+            restingTimeline = null
+        } else if (restingTimeline !== states) {
+            if (restingRows.size != lines.size) restingRows = arrayOfNulls(lines.size)
+            else restingRows.fill(null)
+            restingTimeline = states
+        }
 
         return lines.mapIndexed { lineIdx, line ->
             val romanization = if (line.translationReplaces && lyricsType == LyricsType.Syllable) romanizationLines?.getOrNull(lineIdx) else null
@@ -309,9 +329,12 @@ class LyricsAnimator(
 
             // Distance blur: recompute only when the active line changes.
             if (isActive && !line.isBackground && blurringLastLine != lineIdx) {
-                applyBlur(lines, lineIdx, processedPosition)
+                applyBlur(states, lineIdx)
                 blurringLastLine = lineIdx
             }
+            val blur = if (!config.distanceBlurEnabled || suppressBlur || isActive) 0f else blurAmounts[lineIdx]
+            val resting = if (reusable) restingRows[lineIdx] else null
+            if (resting != null && resting.blur == blur) return@mapIndexed resting
 
             // A line whose own words just finished can still be mid-settle (checkNextLine) while
             // a concurrent bg line — or the array-adjacency check — keeps it from freezing yet;
@@ -320,7 +343,7 @@ class LyricsAnimator(
             // line — the renderer treats every non-active line's words identically regardless of
             // Sung/NotSung, so line opacity can go back to tracking lineState alone.
             val stillFinalizing = lineState == ElementState.Sung &&
-                (shouldFinalize(lines, lineIdx, processedPosition) || !isLineSettled(lineIdx))
+                (states.getOrNull(lineIdx + 1) != ElementState.Sung || !isLineSettled(lineIdx))
             val afterActive = states.getOrNull(lineIdx - 1) == ElementState.Active
             val opacity = animateLineOpacity(lineIdx, line, lineState, isActive, lyricsType, minimalLook, allSung, afterActive)
             val lineScale = when {
@@ -338,6 +361,7 @@ class LyricsAnimator(
             }
 
             val wordStates: List<WordAnimState>
+            var resetOnSeek = false
             var lineGradient = cachedLineGradient[lineIdx] ?: -20f
             var lineGlow = cachedLineGlow[lineIdx] ?: 0f
 
@@ -400,16 +424,16 @@ class LyricsAnimator(
                         // back leaves lines that were sung ahead of the song again, so they start over.
                         if (lineState == ElementState.NotSung && cachedWordStates[lineIdx]?.any { it.state != ElementState.NotSung } == true) {
                             forgetLine(lineIdx)
+                            // This frame still carries the previous line-mode gradient and glow.
+                            // Only the next snapshot can be reused after the reset.
+                            resetOnSeek = true
                         }
                         cachedWordStates.getOrPut(lineIdx) { line.words.map { restingWordState(it) } }
                     }
                 }
             }
 
-            val blur = if (!config.distanceBlurEnabled || suppressBlur || isActive) 0f
-                else blurAmounts.getOrElse(lineIdx) { 0f }
-
-            lineSnapshots.state(lineIdx,
+            val snapshot = lineSnapshots.state(lineIdx,
                 opacity = opacity,
                 blur = blur,
                 scale = lineScale,
@@ -422,6 +446,15 @@ class LyricsAnimator(
                 suppressShadows = !config.glowEnabled,
                 state = lineState,
             )
+            if (reusable && !resetOnSeek && !isActive && !stillFinalizing && !line.isInterlude &&
+                !line.isSongwriter && !line.translationReplaces) {
+                val target = if (lineState == ElementState.Sung) config.opacitySung else config.opacityNotSung
+                val animation = lineOpacityAnims.getValue(lineIdx)
+                if (opacity == target && animation.targetValue == target && !animation.isRunning) {
+                    restingRows[lineIdx] = snapshot
+                }
+            }
+            snapshot
         }
     }
 
@@ -460,13 +493,7 @@ class LyricsAnimator(
                 if (!line.isBackground && !line.isInterlude) ordinal++
                 ordinal.coerceAtLeast(0)
             }
-            appleLeads = IntArray(lines.size) { i ->
-                val line = lines[i]
-                if (!line.isBackground || line.groupId == null) -1
-                else lines.indices.firstOrNull { j ->
-                    lines[j].groupId == line.groupId && !lines[j].isBackground && !lines[j].isInterlude
-                } ?: -1
-            }
+            appleLeads = backgroundLeads(lines)
             appleActiveLine = -1
             presenceAnims.clear()
             blurAnims.clear()
@@ -692,7 +719,11 @@ class LyricsAnimator(
                 lyricsType == LyricsType.Line -> tween<Float>(LINE_TRANSITION_MS, easing = SCALE_EASING)
                 else -> tween<Float>(LINE_TRANSITION_MS, easing = OPACITY_EASING)
             }
-            coroutineScope.launch { animatable.animateTo(target, spec) }
+            coroutineScope.launch {
+                // A queued transition may start after a seek. Never reuse its old opacity.
+                if (lineIdx < restingRows.size) restingRows[lineIdx] = null
+                animatable.animateTo(target, spec)
+            }
         }
         return animatable.value
     }
@@ -739,24 +770,18 @@ class LyricsAnimator(
         return animatable.value
     }
 
-    private fun applyBlur(lines: List<Line>, activeIndex: Int, processedPosition: Double) {
-        for (i in lines.indices) {
-            val state = elementState(processedPosition, lines[i].startMs, lines[i].endMs)
+    private fun applyBlur(states: List<ElementState>, activeIndex: Int) {
+        for (i in states.indices) {
+            val state = states[i]
             val distance = abs(i - activeIndex)
             blurAmounts[i] = if (state == ElementState.Active || distance == 0) 0f
                 else min(BLUR_MULTIPLIER * distance, MAX_BLUR)
         }
     }
 
-    /** A Sung line keeps stepping while the next line is NotSung/Active, or when it's the last line. */
-    private fun shouldFinalize(lines: List<Line>, lineIdx: Int, processedPosition: Double): Boolean {
-        val next = lines.getOrNull(lineIdx + 1) ?: return true
-        return elementState(processedPosition, next.startMs, next.endMs) != ElementState.Sung
-    }
-
     /**
      * True once a settled line's springs have actually reached their final (fully-sung) values.
-     * The array-adjacency check in [shouldFinalize] can flip false before that happens — e.g. a
+     * The next-line check can flip false before that happens — e.g. a
      * background line's "next line" in list order may already be Sung from a much earlier point
      * in the song — which would otherwise freeze the line mid-transition, never fully lighting up.
      */
@@ -861,11 +886,14 @@ class LyricsAnimator(
         if (wordState != ElementState.Active) {
             val t = if (wordState == ElementState.NotSung) 0f else 1f
             val gradient = if (wordState == ElementState.NotSung) gradientBase else 100f
+            val targetScale = letterScaleSpline.at(t)
+            val targetY = letterYOffsetSpline.at(t)
+            val targetGlow = glowSpline.at(t)
             return word.letters.mapIndexed { li, _ ->
                 val s = letterSprings(lineIndex, wordIndex, li)
-                s.scale.setGoal(letterScaleSpline.at(t))
-                s.yOffset.setGoal(letterYOffsetSpline.at(t))
-                s.glow.setGoal(glowSpline.at(t))
+                s.scale.setGoal(targetScale)
+                s.yOffset.setGoal(targetY)
+                s.glow.setGoal(targetGlow)
                 LetterAnimState(
                     gradientPosition = gradient,
                     scale = s.scale.step(deltaTime),
@@ -887,34 +915,26 @@ class LyricsAnimator(
             }
         }
 
-        val wordDuration = word.endMs - word.startMs
+        // One set of splines per word and frame. The reference varies only distance,
+        // per-letter state and the wipe across this group.
+        val restingScale = letterScaleSpline.at(0f)
+        val restingYOffset = letterYOffsetSpline.at(0f)
+        val restingGlow = glowSpline.at(0f)
+        val percentage = if (simple) progress(processedPosition, word.startMs, word.endMs) else activeLetterPercentage
+        val longer = word.endMs - word.startMs > SIMPLE_LETTER_LONGER_THAN_MS
+        val scaleMult = if (simple) (if (longer) SIMPLE_LONGER_SCALE else SIMPLE_SHORTER_SCALE) else 1f
+        val yMult = if (simple) (if (longer) SIMPLE_LONGER_Y_OFFSET else SIMPLE_SHORTER_Y_OFFSET) else 1f
+        val glowMult = if (simple) (if (longer) SIMPLE_LONGER_GLOW else SIMPLE_SHORTER_GLOW) else 1f
+        val baseScale = letterScaleSpline.at(percentage) * scaleMult
+        val baseYOffset = letterYOffsetSpline.at(percentage) * yMult
+        val baseGlow = glowSpline.at(percentage) * glowMult
 
         return word.letters.mapIndexed { k, letter ->
             val letterState = elementState(processedPosition, letter.startMs, letter.endMs)
-
-            // Defaults: resting.
-            var targetScale = letterScaleSpline.at(0f)
-            var targetYOffset = letterYOffsetSpline.at(0f)
-            var targetGlow = glowSpline.at(0f)
-
+            var targetScale = restingScale
+            var targetYOffset = restingYOffset
+            var targetGlow = restingGlow
             if (activeLetterIndex != -1) {
-                // Simple mode blends by whole-word progress with strength multipliers; full mode
-                // by the active letter's own progress.
-                val percentageCount = if (simple)
-                    progress(processedPosition, word.startMs, word.endMs) else activeLetterPercentage
-                val longer = wordDuration > SIMPLE_LETTER_LONGER_THAN_MS
-                val scaleMult = if (simple) (if (longer) SIMPLE_LONGER_SCALE else SIMPLE_SHORTER_SCALE) else 1f
-                val yOffMult = if (simple) (if (longer) SIMPLE_LONGER_Y_OFFSET else SIMPLE_SHORTER_Y_OFFSET) else 1f
-                val glowMult = if (simple) (if (longer) SIMPLE_LONGER_GLOW else SIMPLE_SHORTER_GLOW) else 1f
-
-                val baseScale = letterScaleSpline.at(percentageCount) * scaleMult
-                val baseYOffset = letterYOffsetSpline.at(percentageCount) * yOffMult
-                val baseGlow = glowSpline.at(percentageCount) * glowMult
-
-                val restingScale = letterScaleSpline.at(0f)
-                val restingYOffset = letterYOffsetSpline.at(0f)
-                val restingGlow = glowSpline.at(0f)
-
                 val distance = abs(k - activeLetterIndex).toFloat()
                 val falloff = (1f / (1f + distance.pow(2.8f))).coerceAtLeast(0f)
                 val glowFalloff = (1f / (1f + distance * 0.9f)).coerceAtLeast(0f)
@@ -927,9 +947,9 @@ class LyricsAnimator(
             // Overrides (reference order): NotSung letters reset to resting (full mode only);
             // Sung letters in a word with no active letter hold GlowSpline.at(SungLetterGlow).
             if (letterState == ElementState.NotSung && !simple) {
-                targetScale = letterScaleSpline.at(0f)
-                targetYOffset = letterYOffsetSpline.at(0f)
-                targetGlow = glowSpline.at(0f)
+                targetScale = restingScale
+                targetYOffset = restingYOffset
+                targetGlow = restingGlow
             } else if (letterState == ElementState.Sung && activeLetterIndex == -1) {
                 targetGlow = glowSpline.at(SUNG_LETTER_GLOW)
             }
@@ -1136,4 +1156,18 @@ class LyricsAnimator(
     }
 
     private fun easeSinOut(t: Float): Float = sin(t * (PI.toFloat() / 2f))
+}
+
+/** Preserve first-match semantics even for a background placed before its lead. */
+internal fun backgroundLeads(lines: List<Line>): IntArray {
+    val firstLead = HashMap<Int, Int>()
+    lines.forEachIndexed { index, line ->
+        if (!line.isBackground && !line.isInterlude && line.groupId != null) {
+            firstLead.putIfAbsent(line.groupId, index)
+        }
+    }
+    return IntArray(lines.size) { index ->
+        val line = lines[index]
+        if (line.isBackground) line.groupId?.let(firstLead::get) ?: -1 else -1
+    }
 }
