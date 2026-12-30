@@ -100,38 +100,55 @@ public final class MemoryLog {
         WORKER.scheduleWithFixedDelay(() -> {
                 try {
                     ticks++;
-                    String note = guard(app, fmt);
-                    if (ticks % LOG_EVERY == 1 || !note.isEmpty()) write(app, sample(app, fmt) + note);
+                    MemorySnapshot snapshot = new MemorySnapshot(app);
+                    String note = guard(app, fmt, snapshot);
+                    if (ticks % LOG_EVERY == 1 || !note.isEmpty()) write(app, sample(app, fmt, snapshot) + note);
                 } catch (Throwable ignored) {
                     // Logging must never be the problem.
                 }
         }, 0, EVERY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
+    /** One worker tick. Query process memory lazily and at most once even on a logging tick. */
+    private static final class MemorySnapshot {
+        final android.app.ActivityManager.MemoryInfo system;
+        final long javaBytes, nativeBytes;
+        private Debug.MemoryInfo process;
+
+        MemorySnapshot(Context app) {
+            Runtime rt = Runtime.getRuntime();
+            javaBytes = rt.totalMemory() - rt.freeMemory();
+            nativeBytes = Debug.getNativeHeapAllocatedSize();
+            android.app.ActivityManager am = (android.app.ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
+            system = am == null ? null : new android.app.ActivityManager.MemoryInfo();
+            if (am != null) am.getMemoryInfo(system);
+        }
+
+        Debug.MemoryInfo process() {
+            if (process == null) {
+                process = new Debug.MemoryInfo();
+                Debug.getMemoryInfo(process);
+            }
+            return process;
+        }
+    }
+
     /**
      * Acts before Android does: when the app or the whole tablet is short of memory, frees what can be fetched again
      * (old pictures, cached lyrics, text-layout garbage). Cheap to check, and it runs at most once a minute.
      */
-    private static String guard(Context app, SimpleDateFormat fmt) throws Exception {
-        Runtime rt = Runtime.getRuntime();
-        long mine = ((rt.totalMemory() - rt.freeMemory()) + Debug.getNativeHeapAllocatedSize()) >> 20;
-        android.app.ActivityManager.MemoryInfo si = new android.app.ActivityManager.MemoryInfo();
-        android.app.ActivityManager am = (android.app.ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
-        boolean systemTight = false;
-        if (am != null) {
-            am.getMemoryInfo(si);
-            systemTight = si.lowMemory || si.availMem < si.threshold * 2L;
-        }
+    private static String guard(Context app, SimpleDateFormat fmt, MemorySnapshot snapshot) throws Exception {
+        long mine = (snapshot.javaBytes + snapshot.nativeBytes) >> 20;
+        android.app.ActivityManager.MemoryInfo si = snapshot.system;
+        boolean systemTight = si != null && (si.lowMemory || si.availMem < si.threshold * 2L);
         long now = android.os.SystemClock.elapsedRealtime();
-        boolean nativeHigh = Debug.getNativeHeapAllocatedSize() > NATIVE_LIMIT_BYTES;
+        boolean nativeHigh = snapshot.nativeBytes > NATIVE_LIMIT_BYTES;
         boolean appTight = mine >= TIGHT_NATIVE_PLUS_JAVA_MB;
         tight = nativeHigh || appTight || systemTight;
 
         // The app's total (what Android counts against it), only measured once it is big enough to matter.
         if (mine >= 70 && uptimeMs() >= 3 * 60_000L) {
-            Debug.MemoryInfo mi = new Debug.MemoryInfo();
-            Debug.getMemoryInfo(mi);
-            long total = mi.getTotalPss() >> 10;
+            long total = snapshot.process().getTotalPss() >> 10;
             // Growth over the last 15 minutes (only once the history covers about that long).
             hist[histN % HIST] = total;
             histN++;
@@ -192,21 +209,13 @@ public final class MemoryLog {
         cleanUp(context.getApplicationContext(), new SimpleDateFormat("MM-dd HH:mm", Locale.US));
     }
 
-    private static String sample(Context app, SimpleDateFormat fmt) {
-        Runtime rt = Runtime.getRuntime();
-        long javaUsed = (rt.totalMemory() - rt.freeMemory()) >> 20;
-        long nativeHeap = Debug.getNativeHeapAllocatedSize() >> 20;
-        Debug.MemoryInfo mi = new Debug.MemoryInfo();
-        Debug.getMemoryInfo(mi);
+    private static String sample(Context app, SimpleDateFormat fmt, MemorySnapshot snapshot) {
+        long javaUsed = snapshot.javaBytes >> 20;
+        long nativeHeap = snapshot.nativeBytes >> 20;
+        Debug.MemoryInfo mi = snapshot.process();
         String gfx = mi.getMemoryStat("summary.graphics");
         String code = mi.getMemoryStat("summary.code");
-        long avail = -1;
-        android.app.ActivityManager am = (android.app.ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
-        if (am != null) {
-            android.app.ActivityManager.MemoryInfo si = new android.app.ActivityManager.MemoryInfo();
-            am.getMemoryInfo(si);
-            avail = si.availMem >> 20;
-        }
+        long avail = snapshot.system == null ? -1 : snapshot.system.availMem >> 20;
         long now = android.os.SystemClock.elapsedRealtime();
         long cpu = android.os.Process.getElapsedCpuTime();
         long cpuPermille = previousCpuWallMs > 0 && now > previousCpuWallMs
@@ -217,8 +226,8 @@ public final class MemoryLog {
         int threads = threadCount(), fds = fdCount();
         try {
             long graphics = gfx == null ? -1 : Long.parseLong(gfx);
-            PerformanceProfiler.sample(app, mi.getTotalPss(), (rt.totalMemory() - rt.freeMemory()) >> 10,
-                    Debug.getNativeHeapAllocatedSize() >> 10, graphics, cpuPermille, threads, fds);
+            PerformanceProfiler.sample(app, mi.getTotalPss(), snapshot.javaBytes >> 10,
+                    snapshot.nativeBytes >> 10, graphics, cpuPermille, threads, fds);
         } catch (RuntimeException ignored) { /* Diagnostics must not affect playback. */ }
         return fmt.format(new Date()) + "  cpu " + cpuPercent + "  java " + javaUsed + " MB  native " + nativeHeap + " MB  graphics "
                 + kb(gfx) + " MB  code " + kb(code) + " MB  total " + (mi.getTotalPss() >> 10) + " MB  tablet free " + avail + " MB  threads " + threads + "  fds " + fds;

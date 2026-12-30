@@ -11,7 +11,8 @@ import com.bumptech.glide.request.transition.Transition;
 import java.util.function.Consumer;
 
 /** Main-thread Glide target whose software bitmap is copied before background use.
- * The worker never reads a resource that Glide may have returned to its pool. */
+ * The worker never reads a resource that Glide may have returned to its pool.
+ * The receiver owns the copy and must release it after the last background read. */
 final class OwnedBitmapRequest {
     private final Handler main = new Handler(Looper.getMainLooper());
     private RequestManager manager;

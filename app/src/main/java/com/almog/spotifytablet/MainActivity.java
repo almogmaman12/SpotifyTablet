@@ -2281,7 +2281,7 @@ private void fetchJellyfinVolume() {
                                 if (isDestroyed() || generation != blurGeneration || backgroundBlur == null) return;
                                 showBlurredBackground(result.bitmap, result.luma);
                             });
-                        }));
+                        }, resource::recycle));
                 } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                     int blurRadius = getSharedPreferences(Constants.PREF_NAME, MODE_PRIVATE)
                             .getInt(Constants.PREF_KEY_BLUR_INTENSITY, 100);
@@ -3745,7 +3745,7 @@ private void fetchJellyfinVolume() {
                     if (isDestroyed() || generation != coverThemeGeneration || !coverThemeOn) return;
                     applyCoverColors(colors);
                 });
-            }));
+            }, resource::recycle));
     }
 
     /** null puts every color back to what it was before the feature. */

@@ -6,9 +6,42 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class BackgroundBlurTest {
+    @Test fun recyclingWorkerInputsLeavesTheCoverAndCrossfadeAlive() {
+        val original = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+        original.eraseColor(Color.CYAN)
+        val blurInput = checkNotNull(original.copy(Bitmap.Config.ARGB_8888, false))
+        val paletteInput = checkNotNull(original.copy(Bitmap.Config.ARGB_8888, false))
+        var output: Bitmap? = null
+        var colors: IntArray? = null
+        val released = CountDownLatch(2)
+        val worker = ArtworkWorker()
+        try {
+            worker.submit(ArtworkWorker.BLUR, {
+                output = BackgroundBlur.render(blurInput, 640, 400, 64f)
+            }, { blurInput.recycle(); released.countDown() })
+            worker.submit(ArtworkWorker.PALETTE, {
+                colors = CoverTheme.extract(paletteInput)
+            }, { paletteInput.recycle(); released.countDown() })
+            assertTrue(released.await(10, TimeUnit.SECONDS))
+            assertTrue(blurInput.isRecycled && paletteInput.isRecycled)
+            assertFalse(original.isRecycled)
+            assertNotNull(colors)
+            assertArrayEquals(CoverTheme.extract(original), colors)
+            val visible = checkNotNull(output)
+            assertFalse(visible.isRecycled)
+            assertSame(visible, BackgroundBlur.render(original, 640, 400, 64f))
+        } finally {
+            worker.close()
+            BackgroundBlur.trimMemory()
+            original.recycle()
+        }
+    }
+
     @Test fun exactInputCachePreservesPixelsLumaAndEarlierCrossfade() {
         val originalEdge = BackgroundBlur.vignettePct
         val cover = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
