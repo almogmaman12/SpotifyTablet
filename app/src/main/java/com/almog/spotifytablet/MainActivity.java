@@ -2263,7 +2263,7 @@ private void fetchJellyfinVolume() {
                     // Battery saver: no blurred cover behind the lyrics.
                     if (backgroundBlur != null) backgroundBlur.setImageDrawable(null);
                     applyReadability(0f);
-                } else if (efficientBlur) {
+                } else if (efficientBlur && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                     // Same look, blurred once on a small copy instead of by the GPU on every frame.
                     final int sigma = getSharedPreferences(Constants.PREF_NAME, MODE_PRIVATE)
                             .getInt(Constants.PREF_KEY_BLUR_INTENSITY, 100);
@@ -3487,7 +3487,10 @@ private void fetchJellyfinVolume() {
 
     /** The square cover breathes almost invisibly (a 3% zoom and a few pixels of drift over about 30 s). */
     private void syncCoverDrift() {
+        // Classic keeps the modern cover inflated under a GONE parent. An ObjectAnimator
+        // still requests every frame for a hidden target unless we stop it here.
         boolean want = coverDriftOn && activityResumed && isPlaying && !posterOn && newAlbumArt != null
+                && newMainContent != null && newMainContent.getVisibility() == View.VISIBLE
                 && PowerSettings.coolDownLevel() == 0 && !PowerSettings.slowPolling
                 && (clockOverlay == null || clockOverlay.getVisibility() != View.VISIBLE);
         if (want && coverDrift == null) {
