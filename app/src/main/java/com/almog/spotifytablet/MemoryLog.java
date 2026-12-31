@@ -23,11 +23,10 @@ public final class MemoryLog {
 
     private static final String FILE = "memory_log.txt";
     private static final int KEEP = 240; // four hours
-    private static final long EVERY_MS = 20_000L;      // memory check
+    private static final long EVERY_MS = MemoryPressure.CHECK_MS;
     private static final int LOG_EVERY = 3;              // every third check also writes a line (once a minute)
-    private static final long GUARD_COOLDOWN_MS = 60_000L;
     private static final long TIGHT_NATIVE_PLUS_JAVA_MB = 130;
-    private static long lastGuard;
+    private static long lastUrgent = -MemoryPressure.COLLECTION_MS;
     private static int ticks;
     private static boolean started;
     private static volatile Context appContext;
@@ -37,29 +36,13 @@ public final class MemoryLog {
                 t.setDaemon(true);
                 return t;
             });
-    private static final java.util.concurrent.atomic.AtomicBoolean cleaning =
-            new java.util.concurrent.atomic.AtomicBoolean();
+    private static boolean cleaning; // confined to WORKER
     private static int diskLines = -1;
     private static long previousCpuMs, previousCpuWallMs;
 
-    // The old deaths came when the total climbed about 4 MB a minute up to 200-240 MB. Since the fixes the total is flat
-    // for hours (about 185-190 MB with 600 MB of the tablet free), so a fixed mark near 185 only restarted a healthy app
-    // every few minutes. The app now restarts itself (at the next song change or quiet moment) only when memory is
-    // really high (SOFT), or high AND still climbing, or the whole tablet is short of memory. It never restarts within
-    // the first 20 minutes unless it is past HARD.
-    public static final long RESTART_SOFT_MB = 235;
-    private static final long RESTART_HARD_MB = 255;
-    private static final long RESTART_CLIMBING_MB = 200;      // high enough to care about if it keeps growing
-    private static final long RESTART_CLIMB_PER_15MIN_MB = 30; // growth that counts as "still climbing"
-    private static final long RESTART_SYSTEM_TIGHT_MB = 170;  // with the tablet itself short of memory
-    private static final long RESTART_MIN_UPTIME_MS = 20 * 60_000L; // never a restart loop
-    private static final int HIST = 45;                       // 45 checks of 20 s = 15 minutes
-    private static final long[] hist = new long[HIST];
-    private static int histN;
-    public static volatile boolean restartWanted;
-    /** Last measured total (MB); the activity restarts at once, not at a quiet moment, past RESTART_CEILING_MB. */
-    public static volatile long lastTotalMb;
-    public static final long RESTART_CEILING_MB = 300;
+    public static final long RESTART_SOFT_MB = MemoryPressure.RESTART_SOFT_MB;
+    private static final MemoryPressure pressure = new MemoryPressure();
+    private static volatile MemoryPressure.Decision decision = MemoryPressure.Decision.NONE;
     private static volatile boolean tight;
     private static volatile Runnable restartHook;
 
@@ -69,7 +52,13 @@ public final class MemoryLog {
     public static void setRestartHook(Runnable hook) { restartHook = hook; }
 
     /** Whether the app has run long enough, and is large enough, that it should restart now. */
-    public static boolean shouldRestartNow() { return restartWanted && uptimeMs() >= RESTART_MIN_UPTIME_MS; }
+    public static boolean shouldRestartNow() {
+        return decision.onTrackChange(android.os.SystemClock.elapsedRealtime());
+    }
+
+    static boolean shouldRestartImmediately(boolean quiet) {
+        return decision.immediately(android.os.SystemClock.elapsedRealtime(), quiet);
+    }
 
     public static long uptimeMs() {
         return android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime();
@@ -85,12 +74,6 @@ public final class MemoryLog {
         });
     }
 
-    // Lyrics drawing creates thousands of small native objects a minute (a gradient shader per lit word, per frame).
-    // They are freed when Java's garbage collector reaches their Java handles, but the Java heap here is tiny, so it
-    // runs only every 10 to 15 minutes and the native side balloons to 100 MB or more before then. This asks for a
-    // collection sooner, off the main thread, so Android has no reason to kill the app for memory.
-    private static final long NATIVE_LIMIT_BYTES = 70L << 20;
-
     public static synchronized void start(Context context) {
         if (started) return;
         started = true;
@@ -101,7 +84,7 @@ public final class MemoryLog {
                 try {
                     ticks++;
                     MemorySnapshot snapshot = new MemorySnapshot(app);
-                    String note = guard(app, fmt, snapshot);
+                    String note = guard(app, snapshot);
                     if (ticks % LOG_EVERY == 1 || !note.isEmpty()) write(app, sample(app, fmt, snapshot) + note);
                 } catch (Throwable ignored) {
                     // Logging must never be the problem.
@@ -137,76 +120,72 @@ public final class MemoryLog {
      * Acts before Android does: when the app or the whole tablet is short of memory, frees what can be fetched again
      * (old pictures, cached lyrics, text-layout garbage). Cheap to check, and it runs at most once a minute.
      */
-    private static String guard(Context app, SimpleDateFormat fmt, MemorySnapshot snapshot) throws Exception {
+    private static String guard(Context app, MemorySnapshot snapshot) {
         long mine = (snapshot.javaBytes + snapshot.nativeBytes) >> 20;
         android.app.ActivityManager.MemoryInfo si = snapshot.system;
         boolean systemTight = si != null && (si.lowMemory || si.availMem < si.threshold * 2L);
         long now = android.os.SystemClock.elapsedRealtime();
-        boolean nativeHigh = snapshot.nativeBytes > NATIVE_LIMIT_BYTES;
+        boolean nativeHigh = snapshot.nativeBytes > MemoryPressure.NATIVE_LIMIT_BYTES;
+        pressure.observeNative(snapshot.nativeBytes);
         boolean appTight = mine >= TIGHT_NATIVE_PLUS_JAVA_MB;
         tight = nativeHigh || appTight || systemTight;
 
         // The app's total (what Android counts against it), only measured once it is big enough to matter.
         if (mine >= 70 && uptimeMs() >= 3 * 60_000L) {
             long total = snapshot.process().getTotalPss() >> 10;
-            // Growth over the last 15 minutes (only once the history covers about that long).
-            hist[histN % HIST] = total;
-            histN++;
-            long growth = histN >= HIST ? total - hist[histN % HIST] : 0;
-            boolean want = total >= RESTART_SOFT_MB
-                    || (total >= RESTART_CLIMBING_MB && growth >= RESTART_CLIMB_PER_15MIN_MB)
-                    || (systemTight && total >= RESTART_SYSTEM_TIGHT_MB);
-            if (uptimeMs() < RESTART_MIN_UPTIME_MS && total < RESTART_HARD_MB) want = false;
-            restartWanted = want;
-            lastTotalMb = total;
+            decision = pressure.evaluate(now, uptimeMs(), total, systemTight);
             Runnable hook = restartHook;
-            // The hook decides when: it waits for a song change, a pause, the clock or a dark screen (unless past the ceiling).
-            if (hook != null && (total >= RESTART_HARD_MB || (want && systemTight))) hook.run();
+            // The UI rechecks both pressure and visibility when it actually handles the post.
+            if (hook != null && decision.immediately(now, true)) hook.run();
         } else {
-            restartWanted = false;
+            decision = MemoryPressure.Decision.NONE;
         }
 
-        if ((!nativeHigh && !appTight && !systemTight) || now - lastGuard < GUARD_COOLDOWN_MS) return "";
-        lastGuard = now;
-        if (appTight || systemTight) {
+        if (!tight) return "";
+        boolean urgent = appTight || systemTight;
+        if (urgent) {
+            if (now - lastUrgent < MemoryPressure.COLLECTION_MS) return "";
+            lastUrgent = now;
             new Handler(Looper.getMainLooper()).post(() -> {
                 try { com.bumptech.glide.Glide.get(app).clearMemory(); }
                 catch (Throwable ignored) { }
             });
             com.almog.spotifytablet.lyrics.repository.LyricsRepository.trimMemory();
         }
-        cleanUp(app, fmt); // the collection itself, which notes native memory before and after in the log
+        collect(app, urgent);
         return systemTight ? "  [tablet short of memory]" : appTight ? "  [app memory high]" : "";
     }
 
-    /** Runs a garbage collection on a background thread and notes the native memory before and after. */
-    public static void cleanUp(final Context app, final SimpleDateFormat fmt) {
-        if (!cleaning.compareAndSet(false, true)) return;
-        WORKER.execute(() -> {
-            final long before = Debug.getNativeHeapAllocatedSize() >> 20;
-            try {
-                Runtime.getRuntime().gc();
-                WORKER.schedule(() -> {
-                    try {
-                        long after = Debug.getNativeHeapAllocatedSize() >> 20;
-                        String stamp = new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date());
-                        write(app, stamp + "  cleanup: native " + before + " MB -> " + after + " MB");
-                    } catch (Throwable ignored) {
-                    } finally { cleaning.set(false); }
-                }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
-            } catch (Throwable ignored) { cleaning.set(false); }
-        });
+    /** The periodic guard, pause and lyrics callbacks share one collection budget. */
+    private static void collect(Context app, boolean urgent) {
+        if (cleaning) return;
+        final long before = Debug.getNativeHeapAllocatedSize();
+        if (!pressure.beginCollection(android.os.SystemClock.elapsedRealtime(), before, urgent)) return;
+        cleaning = true;
+        try {
+            Runtime.getRuntime().gc();
+            WORKER.schedule(() -> {
+                try {
+                    long after = Debug.getNativeHeapAllocatedSize();
+                    pressure.collectionResult(before, after);
+                    String stamp = new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date());
+                    write(app, stamp + "  cleanup: native " + (before >> 20) + " MB -> " + (after >> 20) + " MB");
+                } catch (Throwable ignored) {
+                } finally { cleaning = false; }
+            }, 1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) { cleaning = false; }
     }
 
     /** Routine cleanup is pressure-triggered, not an unconditional GC per song/pause. */
     public static void requestCollectionIfNeeded(Context context) {
-        if (isTight() || Debug.getNativeHeapAllocatedSize() > NATIVE_LIMIT_BYTES)
-            cleanUpNow(context);
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> collect(app, false));
     }
 
     /** For when Android says memory is short. */
     public static void cleanUpNow(Context context) {
-        cleanUp(context.getApplicationContext(), new SimpleDateFormat("MM-dd HH:mm", Locale.US));
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> collect(app, true));
     }
 
     private static String sample(Context app, SimpleDateFormat fmt, MemorySnapshot snapshot) {

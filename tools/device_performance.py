@@ -59,8 +59,11 @@ def compare_pair(before, after, diff=None):
         if a.size != b.size:
             return {"error": f"Different image dimensions: {a.size} vs {b.size}"}
         delta = ImageChops.difference(a, b)
-        count = sum(pixel != (0, 0, 0) for pixel in delta.getdata())
         total = a.width * a.height
+        # A changed pixel counts once, even when multiple channels differ by one.
+        red, green, blue = delta.split()
+        peak = ImageChops.lighter(red, ImageChops.lighter(green, blue))
+        count = total - peak.histogram()[0]
         if diff:
             delta.save(diff)
         return {"different_pixels": count, "total_pixels": total,

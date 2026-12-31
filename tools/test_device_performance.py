@@ -9,6 +9,17 @@ from PIL import Image
 from device_performance import compare_pair, compare_suite
 
 class ScreenshotRegressionTest(unittest.TestCase):
+    def test_counts_one_step_in_any_channel_once_per_pixel(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            reference = Image.new("RGB", (5, 1), (127, 127, 127))
+            reference.save(p / "a.png")
+            reference.putdata([(126, 127, 127), (127, 128, 127), (127, 127, 126),
+                               (128, 126, 128), (127, 127, 127)])
+            reference.save(p / "b.png")
+            self.assertEqual(compare_pair(p / "a.png", p / "b.png"),
+                             {"different_pixels": 4, "total_pixels": 5, "percent": 80.0})
+
     def test_exact_pixels_and_dimensions(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)

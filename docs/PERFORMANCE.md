@@ -31,6 +31,10 @@ The mobile, native and WebView renderers suspend work when covered by the opaque
 
 Routine GC is pressure-triggered and the emergency memory guard remains enabled. Provider lookups share matching in-flight requests and limit concurrency to eight per source manager. Enabled providers and ranking are unchanged. Thermal or memory pressure may limit queue prefetch to one track. The experimental minified release remains opt-in until validated on hardware.
 
+The memory worker checks pressure every 20 seconds. Pause and lyric callbacks share the one-minute routine collection budget. If a collection reclaims less than 2 MiB and the native heap stays above 70 MiB, the worker waits up to five minutes before another routine collection. Growth of 4 MiB, a new pressure episode or PSS reaching 200 MiB restores the normal cadence. Android low-memory callbacks and app or system pressure can still request urgent cleanup. Hiding the app alone no longer clears every cache.
+
+The restart guard uses timestamps to reject old growth samples and expired decisions. Browser artwork arriving late still refreshes the dashboard and does not count as a new track. To check this behavior, run `MemoryPressureTest` and compare the on-device memory log with track changes in the same uninterrupted process. The cleanup reading is a before-and-after snapshot taken while rendering continues. It cannot attribute retained bytes to a specific library.
+
 ## Opt-in device checks
 
 Build the debug APK and its matching Android test package with `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest`. Use a dedicated idle device with the same application ID, signing certificate and configuration. Check the existing installation before updating it in place. The CI artifacts use a different signing environment.

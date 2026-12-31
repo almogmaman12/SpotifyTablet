@@ -1866,10 +1866,8 @@ private void fetchJellyfinVolume() {
             android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
             boolean quiet = !isPlaying || (clockOverlay != null && clockOverlay.getVisibility() == View.VISIBLE)
                     || (pm != null && !pm.isInteractive());
-            if (quiet || MemoryLog.lastTotalMb >= MemoryLog.RESTART_CEILING_MB) restartForMemory("memory very high");
+            if (MemoryLog.shouldRestartImmediately(quiet)) restartForMemory("memory very high");
         }));
-        handler.removeCallbacks(memoryCleanup);
-        handler.postDelayed(memoryCleanup, 5 * 60_000L);
 
         // Re-assert show-over-lock / wake flags so waking the tablet always lands on this app.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
@@ -1974,7 +1972,6 @@ private void fetchJellyfinVolume() {
         super.onPause();
         PowerSettings.stopCoolDownWatch(this);
         activityResumed = false;
-        handler.removeCallbacks(memoryCleanup);
         collectGarbageSoon();
         visualTick.stop();
         syncCoverDrift();
@@ -2088,8 +2085,10 @@ private void fetchJellyfinVolume() {
      * Restarts the app the way the crash handler does, but on purpose, before Android ends it for using too much memory.
      * Playback is not affected (it runs in Spotify, Jellyfin or the browser); the screen is back in about a second.
      */
-    private void restartForMemory(String why) {
-        if (restartingForMemory || !activityResumed) return;
+    private boolean restartForMemory(String why) {
+        if (restartingForMemory || !activityResumed) return false;
+        android.app.AlarmManager am = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+        if (am == null) return false;
         restartingForMemory = true;
         DebugLog.w(TAG, "Restarting to free memory: " + why);
         MemoryLog.note("restarting to free memory (" + why + ")");
@@ -2098,11 +2097,10 @@ private void fetchJellyfinVolume() {
         android.app.PendingIntent pendingIntent = android.app.PendingIntent.getActivity(
                 getApplicationContext(), 0, intent,
                 android.app.PendingIntent.FLAG_ONE_SHOT | android.app.PendingIntent.FLAG_IMMUTABLE);
-        android.app.AlarmManager am = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
-        if (am == null) { restartingForMemory = false; return; }
         am.set(android.app.AlarmManager.ELAPSED_REALTIME, android.os.SystemClock.elapsedRealtime() + 600, pendingIntent);
         android.os.Process.killProcess(android.os.Process.myPid());
         System.exit(0);
+        return true;
     }
 
     /** Frees memory that is only released when a GC runs (see LyricsView); off the main thread. */
@@ -2110,17 +2108,14 @@ private void fetchJellyfinVolume() {
         MemoryLog.requestCollectionIfNeeded(this);
     }
 
-    private final Runnable memoryCleanup = new Runnable() {
-        @Override public void run() {
-            collectGarbageSoon();
-            handler.postDelayed(this, 5 * 60_000L);
-        }
-    };
-
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (level >= TRIM_MEMORY_UI_HIDDEN) collectGarbageSoon();
+        // UI_HIDDEN is a visibility transition, not a report of low system memory.
+        if (level == TRIM_MEMORY_UI_HIDDEN) {
+            collectGarbageSoon();
+            return;
+        }
         // Android is running low on memory: drop what can be fetched again before it kills the app.
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             com.almog.spotifytablet.lyrics.repository.LyricsRepository.trimMemory();
@@ -2172,6 +2167,12 @@ private void fetchJellyfinVolume() {
 //    }
 
     private void updateUIForSong(String title, String artist, String img, boolean trackChanged) {
+        refreshSong(title, artist, img, trackChanged, false);
+    }
+
+    private void refreshSong(String title, String artist, String img, boolean newTrack, boolean artChanged) {
+        // A late browser cover still needs the full visual refresh, but is not a song boundary.
+        boolean trackChanged = newTrack || artChanged;
         if (trackChanged || isPlaying != lastAnchorIsPlaying || (isPlaying && !handler.hasCallbacks(progressUpdater))
                 || (!isPlaying && progressMs != lastPausedPosition)) {
             lastPausedPosition = isPlaying ? -1 : progressMs;
@@ -2181,13 +2182,10 @@ private void fetchJellyfinVolume() {
             syncPlaybackAnchor(playbackPosition());
             restartProgress();
         }
-        if (trackChanged) {
+        if (newTrack) {
             MemoryLog.note("track: " + title + " | " + artist);
             // About to measure and draw the next song's lyrics, the heaviest moment: restart first if memory is already high.
-            if (MemoryLog.shouldRestartNow()) {
-                restartForMemory("memory high at a song change");
-                return;
-            }
+            if (MemoryLog.shouldRestartNow() && restartForMemory("memory high at a song change")) return;
         }
         //updatePlayPauseUI();
         boolean forceUpdate = (songTitle != null && "Updates Paused".equals(songTitle.getText().toString()))
@@ -3210,7 +3208,7 @@ private void fetchJellyfinVolume() {
             if (newBtnVolUp != null) newBtnVolUp.setVisibility(View.GONE);
             if (newBtnVolDown != null) newBtnVolDown.setVisibility(View.GONE);
             if (newVolumeText != null) newVolumeText.setVisibility(View.GONE);
-            updateUIForSong(title, artist, cover, trackChanged || artChanged);
+            refreshSong(title, artist, cover, trackChanged, artChanged);
         });
     }
 
